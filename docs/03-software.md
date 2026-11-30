@@ -73,10 +73,14 @@ scanparts/
   normas.py       ISO 273 (fina/média/grossa) e pré-furos M2–M16
   exportar.py     DXF (ezdxf) e script do Fusion (adsk)
   ia.py           YOLO conferindo os furos medidos
+  mesa.py         mesa giratória: comandos para o Arduino pela USB (pyserial)
   simulador.py    bancada virtual para testar sem hardware
 testes/
   teste_sintetico.py      18 cenas com gabarito (3 peças × 2 espessuras × 3 posições)
   teste_sensibilidade.py  espessura errada, peça escura, câmera que mexeu
+  teste_mesa.py           firmware da mesa rodando no PC, conversando pela serial virtual
+firmware/
+  mesa_l298n/mesa_l298n.ino  Arduino + L298N + motor CC (impulsos, comandos pela USB)
 ```
 
 ## Como usar (no Jetson)
@@ -200,6 +204,38 @@ Valores em mm. Todos os casos acharam 7/7 furos.
 3. **A trava da câmera precisa ser firme** (parafuso ou pino, não só atrito) e o prato não pode ter folga.
 4. Peça escura ou oxidada não atrapalhou, desde que o fundo seja preto fosco.
 
+## Mesa giratória (Arduino + L298N)
+
+O código base da equipe (motor CC girando por impulsos de 100 ms com PWM 200) virou o firmware [`firmware/mesa_l298n/mesa_l298n.ino`](../firmware/mesa_l298n/mesa_l298n.ino). O acionamento é o mesmo; a diferença é que ele agora **aceita comandos do Jetson pela USB** e só responde `OK` depois que a mesa parou. Os comandos estão em [02-arquitetura.md](02-arquitetura.md#comunicação-jetson--arduino-serial-usb-115200-baud).
+
+Se `AUTOMATICO_AO_LIGAR = true`, o Arduino funciona sozinho, igual ao código base.
+
+Gravar no Arduino: abra o `.ino` no Arduino IDE, escolha a placa e a porta e clique em *Carregar*. No Jetson:
+
+```bash
+pip3 install pyserial
+```
+
+```bash
+python3 -m scanparts girar --impulsos 1 --velocidade 200
+```
+
+```bash
+python3 -m scanparts sequencia --fotos 24 --saida volta
+```
+
+O `sequencia` é para o modo 3D: tira uma foto, gira, tira outra, e assim por diante.
+
+**Teste sem a placa:** `testes/teste_mesa.py` compila o próprio `.ino` para o PC com um Arduino de mentira (`testes/arduino_stub/`), liga numa porta serial virtual e controla pelo mesmo `scanparts/mesa.py` do Jetson. Resultado: **11/11 verificações ok**, cobrindo:
+
+- giro com resposta só depois da parada;
+- configuração de V/T/D;
+- recusa de valores inválidos;
+- modo automático liga e desliga;
+- PWM no pino 9 e sentido nos pinos 8/7.
+
+Falta testar com o motor real.
+
 ## Plano de testes na bancada real
 
 | # | Teste | Como | Critério de aprovação |
@@ -213,6 +249,7 @@ Valores em mm. Todos os casos acharam 7/7 furos.
 | R7 | Fusion | Rodar `peca_fusion.py` no Fusion 360 | Sketch fechado e corpo extrudado com parâmetro `espessura` |
 | R8 | Iluminação | Com e sem CPL, ring light em 2 alturas | Contorno sem "buracos" por reflexo |
 | R9 | Câmera mexida | Encostar na câmera, medir de novo, refazer a referência | Confirma a necessidade de refazer a referência |
+| R10 | Mesa giratória | `scanparts girar`, com e sem peça no prato | Gira e responde `OK` só depois de parar |
 
 Registrar cada teste com foto, `relatorio.json` e medida do paquímetro. Esses dados entram no relatório final.
 

@@ -3,5 +3,6 @@ numpy>=1.21
 opencv-python>=4.7   # no Jetson: NÃO instale; use o OpenCV que vem com o JetPack (com suporte a GStreamer)
 ezdxf>=1.0
 pillow>=9.0
+pyserial>=3.5   # mesa giratória (Arduino pela USB)
 # opcional, para a IA de furos:
 # ultralytics>=8.3

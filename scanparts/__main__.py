@@ -4,6 +4,7 @@
   python3 -m scanparts capturar --saida foto.jpg                      (no Jetson, câmera CSI)
   python3 -m scanparts calibrar --fotos "calib/*.jpg" --referencia prato.jpg --saida calibracao.json
   python3 -m scanparts medir foto.jpg --calibracao calibracao.json --espessura 3 --saida resultado/
+  python3 -m scanparts girar --impulsos 1                              (mesa giratória, Arduino na USB)
   python3 -m scanparts simular --saida demo_sintetica/                (gera fotos de teste sem a bancada)
 """
 from __future__ import annotations
@@ -75,6 +76,31 @@ def cmd_medir(a):
     print(f"Arquivos em {out}/ (conferencia.jpg, peca.dxf, peca_fusion.py, relatorio.json) – {time.time() - t0:.1f} s")
 
 
+def cmd_girar(a):
+    from .mesa import Mesa
+    with Mesa(a.porta) as mesa:
+        mesa.configurar(velocidade=a.velocidade, impulso_ms=a.impulso_ms, sentido=a.sentido)
+        total = mesa.girar(a.impulsos)
+        print(f"Mesa girou {a.impulsos} impulso(s) – total desde que o Arduino ligou: {total} ({mesa.porta})")
+
+
+def cmd_sequencia(a):
+    """Modo 3D (futuro): foto, gira, foto, gira... A mesa só responde depois de parar, então a foto sai sem tremor."""
+    from .captura import capturar
+    from .mesa import Mesa
+    out = Path(a.saida)
+    out.mkdir(parents=True, exist_ok=True)
+    with Mesa(a.porta) as mesa:
+        mesa.configurar(velocidade=a.velocidade, impulso_ms=a.impulso_ms)
+        for i in range(a.fotos):
+            img = capturar(exposicao_us=a.exposicao_us, ganho=a.ganho)
+            cv2.imwrite(str(out / f"volta_{i:02d}.jpg"), img)
+            print(f"foto {i + 1}/{a.fotos}")
+            if i < a.fotos - 1:
+                mesa.girar(a.impulsos)
+    print(f"{a.fotos} fotos em {out}/. O ângulo real de cada uma sai dos alvos do prato (24 marcas a cada 15°).")
+
+
 def cmd_simular(a):
     import math
     from . import calibracao as cb
@@ -123,6 +149,23 @@ def main(argv=None):
     p.add_argument("--sem-alinhar", action="store_true", help="mantém a posição da peça no prato (não alinha ao eixo X)")
     p.add_argument("--ia", default=None, help="modelo YOLO (.pt/.engine) que confere os furos medidos, ex.: ia/modelos/furos_v1.pt")
     p.set_defaults(f=cmd_medir)
+    p = sub.add_parser("girar", help="gira a mesa (Arduino + L298N pela USB)")
+    p.add_argument("--impulsos", type=int, default=1)
+    p.add_argument("--porta", default=None, help="ex.: /dev/ttyACM0 (padrão: acha sozinho)")
+    p.add_argument("--velocidade", type=int, default=None, help="força do impulso, 0 a 255")
+    p.add_argument("--impulso-ms", type=int, default=None, help="duração do impulso em ms")
+    p.add_argument("--sentido", type=int, choices=[0, 1], default=None)
+    p.set_defaults(f=cmd_girar)
+    p = sub.add_parser("sequencia", help="tira N fotos girando a mesa entre elas (modo 3D)")
+    p.add_argument("--fotos", type=int, default=24)
+    p.add_argument("--saida", default="volta")
+    p.add_argument("--impulsos", type=int, default=1, help="impulsos entre uma foto e outra")
+    p.add_argument("--porta", default=None)
+    p.add_argument("--velocidade", type=int, default=None)
+    p.add_argument("--impulso-ms", type=int, default=None)
+    p.add_argument("--exposicao-us", type=int, default=None)
+    p.add_argument("--ganho", type=float, default=None)
+    p.set_defaults(f=cmd_sequencia)
     p = sub.add_parser("simular", help="gera fotos sintéticas da bancada para testar sem hardware")
     p.add_argument("--saida", default="demo_sintetica")
     p.add_argument("--peca", default="suporte_retangular", choices=["suporte_retangular", "suporte_L", "flange"])

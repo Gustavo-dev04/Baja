@@ -7,7 +7,7 @@ Status: **em andamento** (iniciado em 14/11/2026)
 | Tema | Decisão |
 |---|---|
 | Controle do motor | **Arduino Uno/Nano via USB**: o Jetson manda comandos e o Arduino gera os passos (confirmado em 17/11) |
-| Motor e driver | **28BYJ-48 + ULN2003** (modelo v5; substitui NEMA 17 + A4988, decidido em 17/11) |
+| Motor e driver | **Motor CC + ponte H L298N**, girando por impulsos (código base da equipe, confirmado em 30/11; substitui o 28BYJ-48 + ULN2003 do modelo v5) |
 | Interface | **Página web** servida pelo Jetson, operada pelo celular ou notebook |
 | Câmera na mesa giratória | **Ângulo fixo de ~30–45°** |
 | Luz de fundo (modo 2D) | **Base separada**: caixa com o ring light dentro e tampa translúcida |
@@ -34,8 +34,8 @@ flowchart LR
         IMX["Câmera IMX219 120°"]
         RING["Ring light 6500 K"]
         ARD["Arduino Uno/Nano"]
-        A49["Driver A4988"]
-        MOT["NEMA 17 + mesa giratória"]
+        A49["Ponte H L298N"]
+        MOT["Motor CC + mesa giratória"]
     end
     WEB <--> API
     API --> CAM & MESA & P2D & P3D
@@ -87,14 +87,19 @@ O ring light muda de lugar entre os modos (dentro da base ou em volta da câmera
 | Posição zero (homing) | Pelos **marcadores ArUco no prato**, lidos pela câmera. Dispensa sensor de fim de curso |
 | Corrente do motor | Ajustar o Vref do A4988 conforme a corrente do NEMA 17 e o resistor da placa |
 
-### Comunicação Jetson ↔ Arduino (serial USB)
+### Comunicação Jetson ↔ Arduino (serial USB, 115200 baud)
+
+Implementado em [`firmware/mesa_l298n/mesa_l298n.ino`](../firmware/mesa_l298n/mesa_l298n.ino) (30/11). O motor CC não tem sensor de posição, então o protocolo fala em **impulsos**, não em graus. O ângulo real de cada foto sai dos 24 alvos do prato.
 
 | Comando | Ação | Resposta |
 |---|---|---|
-| `R <graus>` | Gira o prato | `OK <posição>` |
-| `Z` | Define a posição atual como zero | `OK 0` |
-| `E 0/1` | Desliga/liga o motor | `OK` |
-| `?` | Status | `POS <graus>` |
+| `G` ou `G <n>` | n impulsos; espera 300 ms a mesa parar | `OK <total de impulsos>` |
+| `V <0-255>` | Força do impulso (PWM no ENA) | `OK` |
+| `T <ms>` | Duração do impulso | `OK` |
+| `P <ms>` | Pausa entre impulsos no modo automático | `OK` |
+| `D 0/1` | Sentido (IN1/IN2) | `OK` |
+| `A` / `S` | Liga/desliga o modo automático (o comportamento do código base) | `OK` |
+| `?` | Status | `STATUS V= T= P= D= AUTO= N=` |
 
 ## Software
 
@@ -137,7 +142,7 @@ Componentes do modelo:
 | Haste | Haste vertical 20×20 (175 mm) com flange sob a base, carro de ajuste com manípulo, braço 20×20 (55 mm) |
 | Óptica | Câmera IMX219 com lente, **filtro polarizador CPL**, ring light 6500 K Ø160 (LED Ø170), cabo flat 22 vias |
 | **Laser** | **Laser de linha 650 nm Ø12**, com suporte e abraçadeira |
-| Mesa giratória | **Prato giratório Ø180** com **24 alvos de referência a cada 15°**, eixo, **motor de passo 28BYJ-48** e **driver ULN2003** |
+| Mesa giratória | **Prato giratório Ø180** com **24 alvos de referência a cada 15°**, eixo, motor de passo 28BYJ-48 e driver ULN2003 (em 30/11 trocados por **motor CC + L298N**) |
 | Eletrônica | Jetson Orin Nano Dev Kit (placa carrier, módulo SO-DIMM, dissipador, ventoinha, conectores de câmera J20/J21, header de 40 pinos) sobre plataforma própria |
 
 ### Diferenças em relação às decisões anteriores (a confirmar)
@@ -157,5 +162,5 @@ Componentes do modelo:
 - [ ] Confirmar a versão do JetPack instalada no Jetson
 - [x] Diferenças entre o modelo v5 e as decisões anteriores resolvidas (17/11)
 - [ ] Incluir o Arduino Uno/Nano no modelo da bancada
-- [ ] Fonte 5 V separada para o 28BYJ-48 (~240 mA), sem puxar do pino 5 V do Arduino
+- [ ] Fonte separada para o motor CC no L298N (VS), com GND comum ao Arduino; não alimentar o motor pelo 5 V do Arduino
 - [ ] Desenhar a haste com duas travas, a base de luz e a mesa giratória (croqui)

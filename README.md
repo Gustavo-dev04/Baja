@@ -19,7 +19,7 @@ Projeto de extensão – FATEC Santo André.
 | 0 | [Definição](docs/00-definicao.md) | Em andamento |
 | 1 | [Pesquisa](docs/01-pesquisa.md) | Em andamento |
 | 2 | [Arquitetura](docs/02-arquitetura.md) | Em andamento |
-| 3 | Mesa giratória | – |
+| 3 | [Mesa giratória](docs/03-software.md#mesa-giratória-arduino--l298n) | Firmware + comandos prontos, testados sem a placa |
 | 4 | [Câmera e calibração](docs/03-software.md) | Código pronto, testado em sintético |
 | 5 | [Peças planas → DXF / Fusion](docs/03-software.md) | Código pronto, testado em sintético |
 | 6 | Peças gerais → CAD | – |
@@ -35,4 +35,4 @@ python3 -m scanparts calibrar --fotos "demo/calibracao/*.jpg" --referencia demo/
 python3 -m scanparts medir demo/suporte_L.jpg --calibracao demo/calibracao.json --espessura 3 --saida demo/resultado
 ```
 
-Teste completo com gabarito: `python3 testes/teste_sintetico.py --saida resultados_teste`
+Teste completo com gabarito: `python3 testes/teste_sintetico.py --saida resultados_teste` · mesa giratória sem a placa: `python3 testes/teste_mesa.py`
