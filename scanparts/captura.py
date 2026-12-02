@@ -34,7 +34,10 @@ def corrigir_cor(img):
     brancos = np.array([f[..., k][claros].mean() for k in range(3)])
     faixa = np.maximum(brancos - pretos, 1.0)
     alvo = 210.0                      # metal claro fica em ~210: contraste cheio sem estourar
-    return np.clip((f - pretos) * (alvo / faixa), 0, 255).astype(np.uint8)
+    ganhos = alvo / faixa
+    if ganhos.max() > 2.0:                # foto escura: só equilibra as cores, sem amplificar o ruído
+        ganhos *= 2.0 / ganhos.max()
+    return np.clip((f - pretos) * ganhos, 0, 255).astype(np.uint8)
 
 
 def capturar(sensor=0, largura=3280, altura=2464, exposicao_us=None, ganho=None, descartar=15, wbmode=1, corrigir=True):
