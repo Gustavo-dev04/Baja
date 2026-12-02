@@ -55,10 +55,18 @@ def cmd_medir(a):
     conf_img = med.sobreposicao(img, res)
     if a.ia:                      # etapa "Localização": YOLO confere os furos medidos
         from . import ia
-        r = ia.conferir_furos(a.ia, img, med, res)
-        ia.desenhar(conf_img, r)
-        print(f"IA: {r['furos_confirmados']}/{r['furos_medidos']} furos confirmados pelo YOLO"
-              + (f", {len(r['ia_sem_medida'])} caixa(s) sem furo medido – confira a foto" if r["ia_sem_medida"] else ""))
+        try:
+            r = ia.conferir_furos(a.ia, img, med, res)
+        except ImportError:
+            r = None
+            print("AVISO: IA não rodou – instale com 'pip3 install ultralytics'. A medição continua sem a conferência.")
+        except Exception as e:   # modelo ausente/corrompido não pode derrubar a medição
+            r = None
+            print(f"AVISO: IA não rodou ({e}). A medição continua sem a conferência.")
+        if r is not None:
+            ia.desenhar(conf_img, r)
+            print(f"IA: {r['furos_confirmados']}/{r['furos_medidos']} furos confirmados pelo YOLO"
+                  + (f", {len(r['ia_sem_medida'])} caixa(s) sem furo medido – confira a foto" if r["ia_sem_medida"] else ""))
     cv2.imwrite(str(out / "conferencia.jpg"), conf_img)
     if not a.sem_alinhar:
         res = alinhar(res)        # CAD: maior aresta na horizontal, canto inferior esquerdo na origem
