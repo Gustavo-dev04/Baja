@@ -4,5 +4,6 @@ opencv-python>=4.7   # no Jetson: NÃO instale; use o OpenCV que vem com o JetPa
 ezdxf>=1.0
 pillow>=9.0
 pyserial>=3.5   # mesa giratória (Arduino pela USB)
-# opcional, para a IA de furos:
-# ultralytics>=8.3
+# IA (comando "desenhar": YOLO dos furos + FastSAM do contorno; traz o matplotlib junto):
+ultralytics>=8.3
+matplotlib>=3.7

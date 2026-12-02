@@ -1,0 +1,266 @@
+"""Foto -> desenho técnico, sem calibração.
+
+A IA faz o trabalho de visão:
+  * YOLO11n treinado pela equipe (ia/modelos/furos_v1.pt) acha os furos;
+  * FastSAM (segmentação) recorta a peça; a máscara escolhida é a que contém os furos.
+O resultado é a FORMA da peça e a POSIÇÃO/QUANTIDADE dos furos, em proporção.
+Sem --largura-mm o desenho sai "sem escala" (maior dimensão = 100 un.); com ela, as cotas viram mm aproximados.
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import math
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .geometria import amostrar_entidades, segmentar_contorno
+from .medicao import alinhar
+
+RAIZ = Path(__file__).resolve().parent.parent
+MODELO_FUROS = RAIZ / "ia" / "modelos" / "furos_v1.pt"
+MODELO_SAM = RAIZ / "ia" / "modelos" / "FastSAM-s.pt"
+
+
+# ---------------------------------------------------------------------------------------------- visão (IA)
+def _furos_yolo(img, modelo, conf):
+    """Roda o YOLO em duas escalas (furos grandes e pequenos no quadro) e junta as caixas (NMS)."""
+    from ultralytics import YOLO
+    m = YOLO(str(modelo))
+    cx, cf = [], []
+    for tam in (640, 1280):
+        r = m.predict(img, conf=conf, imgsz=tam, verbose=False)[0]
+        cx += r.boxes.xyxy.tolist(); cf += r.boxes.conf.tolist()
+    if not cx:
+        return np.zeros((0, 4)), np.zeros(0)
+    cx, cf = np.array(cx), np.array(cf)
+    manter = cv2.dnn.NMSBoxes([[x0, y0, x1 - x0, y1 - y0] for x0, y0, x1, y1 in cx], cf.tolist(), conf, 0.3)
+    manter = np.array(manter).reshape(-1)
+    return cx[manter], cf[manter]
+
+
+def _mascara_peca(img, modelo_sam, centros, caixas=()):
+    """Entre as máscaras do FastSAM, escolhe a que (já preenchida) contém mais furos; empate -> maior área."""
+    from ultralytics import FastSAM
+    s = FastSAM(str(modelo_sam))(img, imgsz=1024, conf=0.3, iou=0.8, retina_masks=True, verbose=False)[0]
+    if s.masks is None:
+        raise RuntimeError("A segmentação não encontrou nenhum objeto na foto.")
+    candidatos = []
+    for mk in s.masks.data.cpu().numpy().astype(bool):
+        area = mk.mean()
+        if area < 0.005 or area > 0.7:
+            continue
+        u = mk.astype(np.uint8) * 255
+        cs, _ = cv2.findContours(u, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cheia = np.zeros_like(u)
+        cv2.drawContours(cheia, [max(cs, key=cv2.contourArea)], -1, 255, -1)
+        dentro = sum(cheia[int(y), int(x)] > 0 for x, y in centros) if len(centros) else 0
+        # a peça tem que conter as caixas dos furos inteiras (um pedaço de reflexo não contém)
+        cobre = np.mean([(cheia[int(y0):int(y1) + 1, int(x0):int(x1) + 1] > 0).mean() for x0, y0, x1, y1 in caixas]) if len(caixas) else 1.0
+        candidatos.append((dentro, cobre >= 0.8, cheia.mean() / 255, cheia))
+    if not candidatos:
+        raise RuntimeError("Nenhuma máscara compatível com a peça.")
+    # mais furos dentro e cobrindo a região dos furos; entre essas, a MENOR (a peça, não o prato/mesa embaixo dela)
+    mx = max(c[0] for c in candidatos)
+    bons = [c for c in candidatos if c[0] == mx and c[1]] or [c for c in candidatos if c[0] == mx]
+    escolhida = min(bons, key=lambda c: c[2])
+    melhor = ((escolhida[0], escolhida[2]), escolhida[3])
+    cheia = melhor[1]
+    # limpa "vazamentos" finos (sombra, reflexo) sem comer os cantos da peça
+    d = int(max(3, 0.012 * math.sqrt(cheia.sum() / 255)))
+    cheia = cv2.morphologyEx(cheia, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * d + 1, 2 * d + 1)))
+    cs, _ = cv2.findContours(cheia, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    return _suavizar(max(cs, key=cv2.contourArea).reshape(-1, 2).astype(float)), cheia
+
+
+def _furos_geometria(img, cheia, caixas):
+    """Completa a IA: círculos escuros dentro da peça que nenhuma caixa do YOLO cobre (furos de rosca, sombra...)."""
+    g = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+    dentro = cv2.erode(cheia, np.ones((9, 9), np.uint8)) > 0
+    if dentro.sum() < 100:
+        return np.zeros((0, 4))
+    nivel = np.median(g[dentro])
+    escuro = ((g < 0.55 * nivel) & dentro).astype(np.uint8) * 255
+    escuro = cv2.morphologyEx(escuro, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    if len(caixas):
+        lados = np.sqrt((caixas[:, 2] - caixas[:, 0]) * (caixas[:, 3] - caixas[:, 1]))
+        amin, amax = (0.4 * lados.min()) ** 2, (2.5 * lados.max()) ** 2
+    else:
+        a = dentro.sum()
+        amin, amax = 0.0003 * a, 0.03 * a
+    novos = []
+    for c in cv2.findContours(escuro, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)[0]:
+        area = cv2.contourArea(c)
+        if not (amin * 0.785 <= area <= amax * 0.785):
+            continue
+        per = cv2.arcLength(c, True)
+        if per == 0 or 4 * math.pi * area / per ** 2 < 0.72:
+            continue
+        x, y, w, h = cv2.boundingRect(c)
+        if max(w, h) > 1.6 * min(w, h):
+            continue
+        cx, cy = x + w / 2, y + h / 2
+        if any(x0 <= cx <= x1 and y0 <= cy <= y1 for x0, y0, x1, y1 in caixas) or \
+           any(x0 <= cx <= x1 and y0 <= cy <= y1 for x0, y0, x1, y1 in novos):
+            continue
+        novos.append((x, y, x + w, y + h))
+    return np.array(novos, float).reshape(-1, 4)
+
+
+def _suavizar(c, frac=0.004):
+    """Suaviza o contorno fechado (gaussiana circular, sigma = 0,4 % do perímetro): tira o serrilhado da máscara."""
+    n = len(c)
+    perim = np.sum(np.hypot(*np.diff(np.vstack([c, c[:1]]), axis=0).T))
+    sigma = max(1.0, frac * perim / max(perim / n, 1e-6))
+    r = int(3 * sigma)
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2); k /= k.sum()
+    ext = np.vstack([c[-r:], c, c[:r]])
+    return np.c_[np.convolve(ext[:, 0], k, "valid"), np.convolve(ext[:, 1], k, "valid")]
+
+
+# ---------------------------------------------------------------------------------------------- geometria
+def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, largura_mm=None):
+    caixas, confs = _furos_yolo(img, modelo_furos, conf)
+    centros = np.c_[(caixas[:, 0] + caixas[:, 2]) / 2, (caixas[:, 1] + caixas[:, 3]) / 2] if len(caixas) else np.zeros((0, 2))
+    contorno_px, cheia = _mascara_peca(img, modelo_sam, centros, caixas)
+    extras = _furos_geometria(img, cheia, caixas)
+    if len(extras):
+        caixas = np.vstack([caixas, extras]) if len(caixas) else extras
+        confs = np.r_[confs, np.zeros(len(extras))]
+        centros = np.c_[(caixas[:, 0] + caixas[:, 2]) / 2, (caixas[:, 1] + caixas[:, 3]) / 2]
+
+    # só furos dentro da peça
+    poly = contorno_px.astype(np.float32).reshape(-1, 1, 2)
+    manter = [i for i, (x, y) in enumerate(centros) if cv2.pointPolygonTest(poly, (float(x), float(y)), False) >= 0]
+    caixas, confs, centros = caixas[manter], confs[manter], centros[manter]
+
+    # pixels -> unidades do desenho (Y para cima)
+    (_, _), (rw, rh), _ = cv2.minAreaRect(contorno_px.astype(np.float32))
+    tamanho_px = max(rw, rh)                     # maior dimensão da peça na orientação dela (não na da foto)
+    escala = (largura_mm if largura_mm else 100.0) / tamanho_px
+    P = np.c_[contorno_px[:, 0], -contorno_px[:, 1]] * escala
+    ents, info = segmentar_contorno(P, passo=0.4, raio_reta=200, min_reta=4.0, tol_arco=0.6, desvio_aceito=1.5)
+
+    furos = []
+    for (x0, y0, x1, y1), c, (cx, cy) in zip(caixas, confs, centros):
+        diam = 0.5 * ((x1 - x0) + (y1 - y0)) * escala
+        furos.append({"centro": (cx * escala, -cy * escala), "raio_cad": round(diam / 2, 2), "diametro_cad": round(diam, 2),
+                      "redondo": True, "confianca_ia": round(float(c), 3), "origem": "IA" if c > 0 else "geometria", "interpretacao": {"texto": "Furo"}})
+    res = {"contorno": ents, "contorno_info": info, "contorno_pontos_mm": P, "furos": furos,
+           "escala": "mm aprox." if largura_mm else "sem escala", "largura_informada_mm": largura_mm}
+    res = alinhar(res)
+    for k, f in enumerate(res["furos"], 1):
+        f["rotulo"] = f"F{k}"
+        f["interpretacao"] = {"texto": f"F{k}"}
+    pts = res["contorno_pontos_mm"]
+    res["dimensoes"] = {"largura": round(float(np.ptp(pts[:, 0])), 1), "altura": round(float(np.ptp(pts[:, 1])), 1)}
+    res["_px"] = {"contorno": contorno_px, "caixas": caixas, "confs": confs}
+    return res
+
+
+def conferencia(img, res):
+    o = img.copy()
+    esc = max(1.0, img.shape[1] / 2000)
+    cv2.polylines(o, [res["_px"]["contorno"].astype(np.int32).reshape(-1, 1, 2)], True, (60, 230, 60), int(4 * esc), cv2.LINE_AA)
+    for (x0, y0, x1, y1), c in zip(res["_px"]["caixas"], res["_px"]["confs"]):
+        cv2.rectangle(o, (int(x0), int(y0)), (int(x1), int(y1)), (0, 200, 255), int(3 * esc))
+    cv2.putText(o, f"ScanParts IA: {len(res['furos'])} furos", (int(30 * esc), int(60 * esc)), cv2.FONT_HERSHEY_SIMPLEX,
+                1.6 * esc, (255, 255, 255), int(4 * esc), cv2.LINE_AA)
+    return o
+
+
+# ---------------------------------------------------------------------------------------------- folha (PDF)
+def folha_pdf(res, caminho: Path, nome_peca="Peça", espessura=None, desenho_n="SP-IA-01"):
+    """Folha A4 paisagem, 1º diedro: vista frontal em cima, vista superior embaixo, tabela de furos e legenda."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Circle, Rectangle
+
+    un = "mm" if res["escala"] == "mm aprox." else "un."
+    pts = amostrar_entidades(res["contorno"], 0.3)
+    W, Hh = np.ptp(pts[:, 0]), np.ptp(pts[:, 1])
+    fig = plt.figure(figsize=(11.69, 8.27))
+    ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(0, 297); ax.set_ylim(0, 210); ax.axis("off")
+    ax.add_patch(Rectangle((20, 10), 267, 190, fill=False, lw=1.6))                     # margem (NBR 10068)
+
+    # área das vistas e escala de desenho
+    area_x, area_y, area_w, area_h = 28, 62, 170, 128
+    alt_frontal = (espessura if espessura else 0)
+    k = min(area_w / W, (area_h - 22) / (Hh + alt_frontal * 1.0 + 1e-6))
+    ox = area_x + (area_w - W * k) / 2
+    oy_sup = area_y                                                                   # vista superior (embaixo)
+    oy_fr = oy_sup + Hh * k + 18                                                      # vista frontal (em cima)
+
+    def T(x, y):
+        return ox + x * k, oy_sup + y * k
+
+    xy = np.array([T(x, y) for x, y in pts])
+    ax.plot(xy[:, 0], xy[:, 1], color="black", lw=1.4)
+    for f in res["furos"]:
+        cx, cy = T(*f["centro"]); r = f["raio_cad"] * k
+        ax.add_patch(Circle((cx, cy), r, fill=False, lw=1.1))
+        ax.plot([cx - r - 1.5, cx + r + 1.5], [cy, cy], color="0.35", lw=0.4, ls=(0, (6, 2, 1, 2)))
+        ax.plot([cx, cx], [cy - r - 1.5, cy + r + 1.5], color="0.35", lw=0.4, ls=(0, (6, 2, 1, 2)))
+        ax.text(cx + r + 0.6, cy + r + 0.4, f["rotulo"], fontsize=6.5, color="#1b5e20", weight="bold")
+    # cotas gerais da vista superior (NBR 10126)
+    x0, y0 = T(0, 0); x1, y1 = T(W, Hh)
+    ax.annotate("", (x0, y0 - 6), (x1, y0 - 6), arrowprops=dict(arrowstyle="<->", lw=0.7))
+    ax.text((x0 + x1) / 2, y0 - 5.2, f"{W:.1f}".replace(".", ","), ha="center", va="bottom", fontsize=7.5)
+    ax.annotate("", (x0 - 6, y0), (x0 - 6, y1), arrowprops=dict(arrowstyle="<->", lw=0.7))
+    ax.text(x0 - 6.8, (y0 + y1) / 2, f"{Hh:.1f}".replace(".", ","), ha="right", va="center", fontsize=7.5, rotation=90)
+    ax.text((x0 + x1) / 2, y0 - 12, "VISTA SUPERIOR", ha="center", fontsize=8, weight="bold")
+
+    if espessura:
+        e = espessura * k
+        ax.add_patch(Rectangle((x0, oy_fr), W * k, e, fill=False, lw=1.4))
+        for f in res["furos"]:
+            cx, _ = T(*f["centro"]); r = f["raio_cad"] * k
+            for xx in (cx - r, cx + r):
+                ax.plot([xx, xx], [oy_fr, oy_fr + e], color="black", lw=0.6, ls=(0, (3, 1.5)))
+        ax.text(x1 + 3, oy_fr + e / 2, f"esp. {espessura:g}".replace(".", ","), va="center", fontsize=7)
+        ax.text((x0 + x1) / 2, oy_fr + e + 2.5, "VISTA FRONTAL", ha="center", fontsize=8, weight="bold")
+
+    # tabela de furos (coordenadas a partir do canto inferior esquerdo)
+    tx, ty = 205, 190
+    ax.text(tx, ty, "TABELA DE FUROS", fontsize=8, weight="bold")
+    ax.text(tx, ty - 5, f"{'Furo':<6}{'X':>8}{'Y':>8}{'Ø':>8}", fontsize=6.5, family="monospace")
+    linhas = res["furos"][:22]
+    for i, f in enumerate(linhas):
+        ax.text(tx, ty - 9 - i * 3.9, f"{f['rotulo']:<6}{f['centro'][0]:>8.1f}{f['centro'][1]:>8.1f}{f['diametro_cad']:>8.1f}".replace(".", ","),
+                fontsize=6.5, family="monospace")
+    if len(res["furos"]) > 22:
+        ax.text(tx, ty - 9 - 22 * 3.9, f"... +{len(res['furos']) - 22} furos (ver relatorio.json)", fontsize=6)
+
+    # notas
+    notas = ["NOTAS:", f"1. Desenho gerado por IA a partir de foto ({len(res['furos'])} furos).",
+             "2. Contorno: segmentação FastSAM; furos: YOLO11n (equipe).",
+             ("3. Cotas aproximadas, escala pela largura informada." if un == "mm" else "3. SEM ESCALA: proporções da foto (maior dim. = 100 un.)."),
+             "4. Conferir medidas críticas com paquímetro."]
+    for i, t in enumerate(notas):
+        ax.text(24, 54 - i * 4, t, fontsize=6.5, weight="bold" if i == 0 else "normal")
+
+    # legenda (carimbo)
+    bx, by, bw, bh = 117, 10, 170, 32
+    ax.add_patch(Rectangle((bx, by), bw, bh, fill=False, lw=1.2))
+    for xx in (bx + 58, bx + 128):
+        ax.plot([xx, xx], [by, by + bh], color="black", lw=0.8)
+    ax.plot([bx, bx + bw], [by + 9, by + 9], color="black", lw=0.8)
+    ax.text(bx + 29, by + 24, "FATEC SANTO ANDRÉ", ha="center", fontsize=8, weight="bold")
+    ax.text(bx + 29, by + 18.5, "Tecnologia em Mecatrônica Industrial", ha="center", fontsize=5.6)
+    ax.text(bx + 29, by + 14.5, "Projeto de Extensão – ScanParts", ha="center", fontsize=5.6)
+    ax.text(bx + 61, by + 27.5, "Título:", fontsize=5.5)
+    ax.text(bx + 93, by + 21, "SCANNER SCANPARTS", ha="center", fontsize=8, weight="bold")
+    ax.text(bx + 93, by + 15, f"{nome_peca} – desenho gerado por IA", ha="center", fontsize=6)
+    ax.text(bx + 131, by + 27.5, "Escala:", fontsize=5.5)
+    ax.text(bx + 149, by + 20, "S/E" if un == "un." else "aprox.", ha="center", fontsize=9, weight="bold")
+    ax.text(bx + 131, by + 12, "1º diedro", fontsize=6)
+    ax.text(bx + 2, by + 3.3, "Material: —", fontsize=5.6)
+    ax.text(bx + 61, by + 3.3, f"Data: {_dt.date.today():%d/%m/%Y}     Unidade: {un}", fontsize=5.6)
+    ax.text(bx + 131, by + 5.5, "Desenho nº:", fontsize=5)
+    ax.text(bx + 149, by + 1.5, desenho_n, ha="center", fontsize=8, weight="bold")
+
+    fig.savefig(caminho)
+    fig.savefig(Path(caminho).with_suffix(".png"), dpi=150)
+    plt.close(fig)

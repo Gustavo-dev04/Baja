@@ -26,6 +26,12 @@ Projeto de extensão – FATEC Santo André.
 | 7 | [IA de detecção de furos](docs/07-ia-furos.md) | Modelo v1/v2 treinado; integrado como conferência |
 | 8 | Validação e apresentação | – |
 
+## Foto → desenho técnico (IA, sem calibração)
+
+```bash
+python3 -m scanparts desenhar foto.jpg --saida desenho --nome "Minha peça"
+```
+
 ## Rodar rápido (sem hardware)
 
 ```bash

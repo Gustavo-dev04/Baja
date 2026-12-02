@@ -13,6 +13,40 @@ O pacote `scanparts/` faz o caminho inteiro do modo 2D. Ele recebe uma foto de c
 
 *Figura 1: As três peças de teste. Da esquerda para a direita: a foto sintética da câmera de 120°, a conferência (contorno em verde, furos em vermelho) e o DXF gerado, já alinhado.*
 
+## Modo principal: foto → desenho técnico pela IA (sem calibração)
+
+Definição da equipe (02/12): o objetivo **não é medir**. O objetivo é ver a **forma** da peça e os **furos** (quantidade e posição) e gerar o **desenho técnico**. Esse modo dispensa o tabuleiro e a calibração.
+
+```bash
+python3 -m scanparts desenhar foto.jpg --saida desenho --nome "Flange em X"
+```
+
+**Opções:**
+- `--largura-mm 98`: informa a maior dimensão real da peça; as cotas viram mm aproximados. Sem ela, o desenho sai "sem escala", com a maior dimensão igual a 100 un.
+- `--espessura 3`: usada na vista frontal e na extrusão do Fusion.
+- `--conf 0.35`: confiança mínima da IA para aceitar um furo.
+
+**Como funciona:**
+1. **Furos:** o YOLO11n treinado pela equipe roda em duas escalas (640 e 1280) e as caixas são unidas por NMS.
+2. **Contorno:** o FastSAM separa todos os objetos da foto. Fica o **menor** recorte que contém os furos e as caixas deles; assim o software pega a peça, e não o prato ou a mesa embaixo dela. O contorno passa por limpeza morfológica e suavização.
+3. **Geometria:** os furos de geometria (círculos escuros que a IA não pegou) completam a detecção. A peça é alinhada (maior aresta na horizontal) e o contorno vira retas, arcos ou polilinha.
+4. **Saída:**
+   - `desenho_tecnico.pdf/.png`: folha A4 em 1º diedro, com vista frontal, vista superior, cotas gerais, tabela de furos F1…Fn e legenda;
+   - `peca.dxf`;
+   - `peca_fusion.py`, com extrusão;
+   - `conferencia.jpg`;
+   - `relatorio.json`.
+
+**Testes (02/12):**
+
+| Foto | Furos | Contorno |
+|---|---|---|
+| Sintética (suporte em L, `--largura-mm 70`) | 4/4 nas posições certas | 69,9 × 55,0 mm (real 70 × 55), retas e arcos |
+| Real IMX219, fundo de madeira | 16/16 (+1 caixa extra com confiança 0,43) | Forma em X |
+| Real IMX219, fundo escuro | 14/16 (perdeu 2 furos de rosca na sombra) | Forma em X limpa |
+
+O resultado depende da foto: câmera de cima, peça inteira no quadro, fundo escuro e luz sem mancha.
+
 ## Onde cada etapa do relatório está no código
 
 | Etapa (relatório, seção 3.3.1) | O que o software faz | Arquivo |

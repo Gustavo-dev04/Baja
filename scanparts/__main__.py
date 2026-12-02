@@ -4,6 +4,7 @@
   python3 -m scanparts capturar --saida foto.jpg                      (no Jetson, câmera CSI)
   python3 -m scanparts calibrar --fotos "calib/*.jpg" --referencia prato.jpg --saida calibracao.json
   python3 -m scanparts medir foto.jpg --calibracao calibracao.json --espessura 3 --saida resultado/
+  python3 -m scanparts desenhar foto.jpg --saida desenho/                (IA: foto -> desenho técnico, sem calibração)
   python3 -m scanparts girar --impulsos 1                              (mesa giratória, Arduino na USB)
   python3 -m scanparts simular --saida demo_sintetica/                (gera fotos de teste sem a bancada)
 """
@@ -86,6 +87,30 @@ def cmd_medir(a):
     print(f"Arquivos em {out}/ (conferencia.jpg, peca.dxf, peca_fusion.py, relatorio.json) – {time.time() - t0:.1f} s")
 
 
+def cmd_desenhar(a):
+    """Foto -> desenho técnico pela IA (sem calibração): contorno + furos, DXF, Fusion e folha PDF."""
+    from . import desenho
+    from .exportar import exportar_dxf, exportar_fusion
+    t0 = time.time()
+    img = cv2.imread(a.foto)
+    if img is None:
+        sys.exit(f"Não consegui abrir {a.foto}")
+    res = desenho.analisar(img, a.modelo, a.sam, a.conf, a.largura_mm)
+    out = Path(a.saida)
+    out.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(out / "conferencia.jpg"), desenho.conferencia(img, res))
+    exportar_dxf(out / "peca.dxf", res["contorno"], res["furos"], a.espessura)
+    exportar_fusion(out / "peca_fusion.py", res["contorno"], res["furos"], a.espessura)
+    desenho.folha_pdf(res, out / "desenho_tecnico.pdf", a.nome, a.espessura)
+    rel = {k: v for k, v in res.items() if k not in ("contorno", "contorno_pontos_mm", "_px")}
+    rel["contorno"] = [e.__dict__ for e in res["contorno"]]
+    (out / "relatorio.json").write_text(json.dumps(rel, indent=1, ensure_ascii=False, default=float), encoding="utf-8")
+    d = res["dimensoes"]
+    n_ia = sum(f.get("origem") == "IA" for f in res["furos"])
+    print(f"Furos: {len(res['furos'])} ({n_ia} pela IA, {len(res['furos']) - n_ia} completados pela geometria) | peça {d['largura']} x {d['altura']} {'mm (aprox.)' if a.largura_mm else 'un. (sem escala)'} | contorno: {res['contorno_info'].get('tipo')}")
+    print(f"Arquivos em {out}/ (desenho_tecnico.pdf/.png, peca.dxf, peca_fusion.py, conferencia.jpg, relatorio.json) – {time.time() - t0:.1f} s")
+
+
 def cmd_girar(a):
     from .mesa import Mesa
     with Mesa(a.porta) as mesa:
@@ -162,6 +187,16 @@ def main(argv=None):
     p.add_argument("--ia", default=None, help="modelo YOLO (.pt/.engine) que confere os furos medidos, ex.: ia/modelos/furos_v1.pt")
     p.add_argument("--contraluz", action="store_true", help="luz por baixo da peça (silhueta escura em fundo claro)")
     p.set_defaults(f=cmd_medir)
+    p = sub.add_parser("desenhar", help="foto -> desenho técnico pela IA (forma + furos, sem calibração)")
+    p.add_argument("foto")
+    p.add_argument("--saida", default="desenho")
+    p.add_argument("--nome", default="Peça", help="nome da peça na legenda do desenho")
+    p.add_argument("--largura-mm", type=float, default=None, help="maior dimensão real da peça (opcional): as cotas viram mm aproximados")
+    p.add_argument("--espessura", type=float, default=3.0, help="espessura para a vista frontal e a extrusão no Fusion")
+    p.add_argument("--modelo", default=str(Path(__file__).resolve().parent.parent / "ia" / "modelos" / "furos_v1.pt"))
+    p.add_argument("--sam", default=str(Path(__file__).resolve().parent.parent / "ia" / "modelos" / "FastSAM-s.pt"))
+    p.add_argument("--conf", type=float, default=0.35, help="confiança mínima da IA para aceitar um furo")
+    p.set_defaults(f=cmd_desenhar)
     p = sub.add_parser("girar", help="gira a mesa (Arduino + L298N pela USB)")
     p.add_argument("--impulsos", type=int, default=1)
     p.add_argument("--porta", default=None, help="ex.: /dev/ttyACM0 (padrão: acha sozinho)")
