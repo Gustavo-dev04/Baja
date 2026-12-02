@@ -49,7 +49,9 @@ def cmd_medir(a):
     if img is None:
         sys.exit(f"Não consegui abrir {a.foto}")
     med = Medidor(cb.carregar(a.calibracao))
-    res = med.medir(img, a.espessura, arredondar_furos=not a.sem_norma)
+    # contraluz: luz por baixo da peça -> peça escura sobre fundo claro; o medidor espera peça clara, então inverte
+    img_med = cv2.bitwise_not(img) if a.contraluz else img
+    res = med.medir(img_med, a.espessura, arredondar_furos=not a.sem_norma)
     out = Path(a.saida)
     out.mkdir(parents=True, exist_ok=True)
     conf_img = med.sobreposicao(img, res)
@@ -156,6 +158,7 @@ def main(argv=None):
     p.add_argument("--sem-norma", action="store_true", help="não arredonda os furos para a medida de norma")
     p.add_argument("--sem-alinhar", action="store_true", help="mantém a posição da peça no prato (não alinha ao eixo X)")
     p.add_argument("--ia", default=None, help="modelo YOLO (.pt/.engine) que confere os furos medidos, ex.: ia/modelos/furos_v1.pt")
+    p.add_argument("--contraluz", action="store_true", help="luz por baixo da peça (silhueta escura em fundo claro)")
     p.set_defaults(f=cmd_medir)
     p = sub.add_parser("girar", help="gira a mesa (Arduino + L298N pela USB)")
     p.add_argument("--impulsos", type=int, default=1)
