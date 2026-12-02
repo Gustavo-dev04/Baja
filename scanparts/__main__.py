@@ -26,7 +26,7 @@ def cmd_tabuleiro(a):
 
 def cmd_capturar(a):
     from .captura import capturar
-    img = capturar(a.sensor, a.largura, a.altura, a.exposicao_us, a.ganho)
+    img = capturar(a.sensor, a.largura, a.altura, a.exposicao_us, a.ganho, wbmode=a.wbmode, corrigir=not a.sem_correcao_cor)
     cv2.imwrite(a.saida, img)
     print(f"Foto salva em {a.saida} ({img.shape[1]}x{img.shape[0]})")
 
@@ -143,6 +143,8 @@ def main(argv=None):
     p.add_argument("--altura", type=int, default=2464)
     p.add_argument("--exposicao-us", type=int, default=None, help="exposição fixa em µs (sem automático)")
     p.add_argument("--ganho", type=float, default=None)
+    p.add_argument("--wbmode", type=int, default=1, help="balanço de branco do ISP: 0 desligado, 1 automático, 2 incandescente, 3 fluorescente, 5 luz do dia")
+    p.add_argument("--sem-correcao-cor", action="store_true", help="não aplica a correção de cor por software")
     p.set_defaults(f=cmd_capturar)
     p = sub.add_parser("calibrar", help="calibra a lente e o prato")
     p.add_argument("--fotos", required=True, help='padrão das fotos do tabuleiro, ex.: "calib/*.jpg"')
