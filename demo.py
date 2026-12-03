@@ -163,6 +163,28 @@ def gerar_peca(img, args):
     return pasta, res
 
 
+def abrir_fusion():
+    """Windows: se o Fusion não estiver aberto, abre (o add-in ScanParts pega a peça assim que ele carregar)."""
+    if platform.system() != "Windows":
+        return
+    try:
+        import subprocess
+        lista = subprocess.run(["tasklist"], capture_output=True, text=True).stdout.lower()
+        if "fusion360.exe" in lista or "fusion.exe" in lista:
+            return
+        import glob
+        base = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Autodesk", "webdeploy", "production")
+        cands = sorted(glob.glob(os.path.join(base, "*", "FusionLauncher.exe")) + glob.glob(os.path.join(base, "*", "Fusion360.exe")),
+                       key=os.path.getmtime, reverse=True)
+        if cands:
+            subprocess.Popen([cands[0]])
+            print("Abrindo o Fusion... a peça aparece sozinha quando ele terminar de carregar (add-in ScanParts).")
+        else:
+            print("AVISO: não achei o Fusion instalado. Abra o Fusion manualmente.")
+    except Exception as e:
+        print(f"AVISO: não consegui abrir o Fusion: {e}")
+
+
 def abrir_arquivo(caminho: Path):
     """Abre com o programa padrão do sistema (PDF -> leitor, STL -> Visualizador 3D no Windows)."""
     try:
@@ -301,6 +323,7 @@ def main():
                     cv2.namedWindow("Desenho técnico", cv2.WINDOW_NORMAL)
                     cv2.imshow("Desenho técnico", folha)
                     if not args.sem_abrir:
+                        abrir_fusion()
                         abrir_arquivo(pasta / "desenho_tecnico.pdf")
                         if (pasta / "peca_3d.stl").exists():
                             abrir_arquivo(pasta / "peca_3d.stl")

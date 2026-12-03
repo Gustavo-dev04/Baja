@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import threading
+import time
 import traceback
 
 EVENTO = "ScanPartsNovaPeca"
@@ -49,7 +50,11 @@ class _Vigia(threading.Thread):
     def __init__(self, parar, arquivo):
         super().__init__(daemon=True)
         self.parar, self.arquivo = parar, arquivo
-        self.ultimo = os.path.getmtime(arquivo) if os.path.exists(arquivo) else None
+        self.ultimo = None
+        if os.path.exists(arquivo):
+            m = os.path.getmtime(arquivo)
+            # peça gerada há pouco (ex.: a demo abriu o Fusion agora): processa; senão, só espera a próxima
+            self.ultimo = None if time.time() - m < 300 else m
 
     def run(self):
         while not self.parar.wait(1.0):
