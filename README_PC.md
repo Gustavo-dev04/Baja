@@ -91,7 +91,7 @@ python demo.py --source 0 --backend openvino --device AUTO
 - `demo_imagens`: pasta de fotos.
 - `csi`: a IMX219 no Jetson.
 
-**Dicas de foto:** peça **inteira** no quadro, com sobra de fundo em volta. Se encostar na borda, a tela mostra *"peca cortada - afaste a camera"* e o desenho não é gerado. Fundo liso e claro (folha sulfite) dá a melhor forma. Brilhos e riscos pequenos de baixo contraste são descartados como falso furo.
+**Dicas de foto:** peça **inteira** no quadro, com sobra de fundo em volta. Se encostar na borda, a tela mostra *"peca cortada - afaste a camera"* e o desenho não é gerado. Fundo liso e claro (folha sulfite) dá a melhor forma. Brilhos, riscos e caixas "vazias" (sem contraste) são descartados como falso furo. A **sombra** e a parede lateral escura coladas na peça são tiradas da forma automaticamente. Mesmo assim, luz **de cima** (luminária ou lanterna do celular na vertical) dá a forma mais limpa.
 
 **Fallback:** se a webcam falhar, a demo **cai sozinha** para `demo_imagens/` (fotos reais da peça) e avisa no terminal.
 

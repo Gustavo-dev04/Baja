@@ -39,10 +39,12 @@ def _furos_yolo(img, modelo, conf):
     return cx[manter], cf[manter]
 
 
-def filtrar_furos(img, caixas, confs, contraste_min=0.35, frac_lado_min=0.45, frac_pequeno=0.6):
-    """Descarta caixas que não são furo: riscos e brilhos do metal são bem menores que os furos de verdade e
-    têm pouco contraste entre o miolo e o anel em volta. Só cai quem é pequeno (< frac_pequeno da mediana)
-    E de baixo contraste, ou minúsculo (< frac_lado_min). Vale para furo escuro ou claro (contraluz)."""
+def filtrar_furos(img, caixas, confs, contraste_min=0.35, contraste_vazio=0.10, frac_lado_min=0.45, frac_pequeno=0.6):
+    """Descarta caixas que não são furo, pelo contraste entre o miolo e o anel em volta (vale para furo escuro
+    ou claro/contraluz):
+      - caixa "vazia" (contraste < contraste_vazio): metal liso dos dois lados, cai sempre;
+      - caixa pequena (< frac_pequeno do tamanho típico) com contraste < contraste_min: risco/brilho;
+      - caixa minúscula (< frac_lado_min do tamanho típico)."""
     caixas = np.asarray(caixas, float).reshape(-1, 4)
     confs = np.asarray(confs, float).reshape(-1)
     if not len(caixas):
@@ -55,10 +57,8 @@ def filtrar_furos(img, caixas, confs, contraste_min=0.35, frac_lado_min=0.45, fr
     med = np.median(confiaveis if len(confiaveis) >= 3 else lados)
     manter = []
     for i, ((x0, y0, x1, y1), lado) in enumerate(zip(caixas, lados)):
-        if len(caixas) < 3 or lado >= frac_pequeno * med:
-            manter.append(i)
-            continue
-        if lado < frac_lado_min * med:
+        pequeno = len(caixas) >= 3 and lado < frac_pequeno * med
+        if pequeno and lado < frac_lado_min * med:
             continue
         cx, cy, L = (x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0)
         a0, a1 = int(max(0, cx - L)), int(min(W, cx + L + 1))
@@ -73,8 +73,10 @@ def filtrar_furos(img, caixas, confs, contraste_min=0.35, frac_lado_min=0.45, fr
         if miolo.size == 0 or anel.size == 0:
             continue
         ref = float(np.median(anel))
-        if abs(ref - float(miolo.mean())) / max(ref, 1.0) >= contraste_min:
-            manter.append(i)
+        contraste = abs(ref - float(miolo.mean())) / max(ref, 1.0)
+        if contraste < contraste_vazio or (pequeno and contraste < contraste_min):
+            continue
+        manter.append(i)
     return caixas[manter], confs[manter]
 
 
@@ -83,6 +85,42 @@ def toca_borda(contorno_px, shape, margem=3):
     H, W = shape[:2]
     c = np.asarray(contorno_px)
     return bool(c[:, 0].min() <= margem or c[:, 1].min() <= margem or c[:, 0].max() >= W - 1 - margem or c[:, 1].max() >= H - 1 - margem)
+
+
+def _tirar_sombra(img, cheia, caixas=()):
+    """Tira da máscara a sombra (e a parede lateral) colada na peça: região escura, bem mais escura que o metal,
+    ligada à borda da máscara. Os furos também são escuros, mas ficam no miolo e não encostam na borda."""
+    g = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.float32)
+    dentro = cheia > 0
+    livre = dentro.copy()
+    for x0, y0, x1, y1 in caixas:                       # furos não contam como metal nem como sombra
+        m = 0.15 * max(x1 - x0, y1 - y0)
+        livre[int(max(0, y0 - m)):int(y1 + m) + 1, int(max(0, x0 - m)):int(x1 + m) + 1] = False
+    if livre.sum() < 100:
+        return cheia
+    nivel = np.median(g[livre])                          # brilho típico do metal
+    escuro = ((g < 0.55 * nivel) & livre).astype(np.uint8) * 255
+    escuro = cv2.morphologyEx(escuro, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    e = int(max(2, 0.015 * math.sqrt(dentro.sum())))    # faixa da borda proporcional ao tamanho da peça
+    borda = dentro & ~(cv2.erode(cheia, np.ones((2 * e + 1, 2 * e + 1), np.uint8)) > 0)
+    n, rot = cv2.connectedComponents(escuro)
+    tirar = np.isin(rot, np.unique(rot[borda & (rot > 0)]))
+    if not tirar.any():
+        return cheia
+    nova = (dentro & ~tirar).astype(np.uint8) * 255
+    d = int(max(2, 0.008 * math.sqrt(nova.sum() / 255)))
+    nova = cv2.morphologyEx(nova, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * d + 1, 2 * d + 1)))
+    cs, _ = cv2.findContours(nova, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not cs:
+        return cheia
+    cheia2 = np.zeros_like(cheia)
+    cv2.drawContours(cheia2, [max(cs, key=cv2.contourArea)], -1, 255, -1)
+    # segurança: se comeu demais ou deixou furo de fora, fica a máscara original
+    centros = [((x0 + x1) / 2, (y0 + y1) / 2) for x0, y0, x1, y1 in caixas]
+    fora = sum(cheia2[int(y), int(x)] == 0 for x, y in centros)
+    if cheia2.sum() < 0.6 * cheia.sum() or fora > 0:
+        return cheia
+    return cheia2
 
 
 def _mascara_peca(img, modelo_sam, centros, caixas=()):
@@ -113,7 +151,7 @@ def _mascara_peca(img, modelo_sam, centros, caixas=()):
     bons = [c for c in candidatos if c[0] == mx and c[1]] or [c for c in candidatos if c[0] == mx]
     escolhida = min(bons, key=lambda c: c[2])
     melhor = ((escolhida[0], escolhida[2]), escolhida[3])
-    cheia = melhor[1]
+    cheia = _tirar_sombra(img, melhor[1], caixas)
     # limpa "vazamentos" finos (sombra, reflexo) sem comer os cantos da peça
     d = int(max(3, 0.012 * math.sqrt(cheia.sum() / 255)))
     cheia = cv2.morphologyEx(cheia, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * d + 1, 2 * d + 1)))
