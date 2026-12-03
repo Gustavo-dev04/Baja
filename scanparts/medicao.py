@@ -181,11 +181,12 @@ def _refinar_subpixel(cinza: np.ndarray, pts: np.ndarray, limiar: float, alcance
     return out
 
 
-def alinhar(res: dict) -> dict:
-    """Cópia do resultado no referencial do CAD: maior aresta reta na horizontal, canto inferior esquerdo na origem."""
-    ang = angulo_alinhamento(res["contorno"], res["contorno_pontos_mm"])
+def alinhar(res: dict, angulo=None) -> dict:
+    """Cópia do resultado no referencial do CAD: maior aresta reta na horizontal, canto inferior esquerdo na origem.
+    `angulo` (rad) força o giro (0.0 = só translada)."""
+    ang = angulo_alinhamento(res["contorno"], res["contorno_pontos_mm"]) if angulo is None else angulo
     circ = [e for e in res["contorno"] if e.tipo == "circulo"]
-    if circ and res["furos"]:
+    if angulo is None and circ and res["furos"]:
         # peça redonda: gira até o furo fora do centro mais próximo de um eixo cair em cima dele (ex.: furos de flange a 0/90/180/270°)
         cx, cy = circ[0].centro
         fora = [f for f in res["furos"] if math.hypot(f["centro"][0] - cx, f["centro"][1] - cy) > 1.0]

@@ -148,7 +148,8 @@ def gerar_peca(img, args):
     pasta.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(pasta / "foto.jpg"), img)
     with TRAVA_SAM:
-        res = desenho.analisar(img, desenho.MODELO_FUROS, desenho.MODELO_SAM, args.conf, args.largura_mm)
+        res = desenho.analisar(img, desenho.MODELO_FUROS, desenho.MODELO_SAM, args.conf, args.largura_mm,
+                              regularizar=not args.sem_regularizar)
     cv2.imwrite(str(pasta / "conferencia.jpg"), desenho.conferencia(img, res))
     exportar_dxf(pasta / "peca.dxf", res["contorno"], res["furos"], args.espessura)
     exportar_fusion(pasta / "peca_fusion.py", res["contorno"], res["furos"], args.espessura)
@@ -249,6 +250,8 @@ def main():
     ap.add_argument("--espessura", type=float, default=3.0)
     ap.add_argument("--largura-mm", type=float, default=None)
     ap.add_argument("--sem-abrir", action="store_true", help="não abre o PDF e a peça 3D depois do 's'")
+    ap.add_argument("--sem-regularizar", action="store_true",
+                    help="desenho fiel à foto: sem aplicar simetria nem agrupar os diâmetros dos furos")
     ap.add_argument("--janela", action="store_true", help="começa em janela em vez de tela cheia")
     ap.add_argument("--teste-estabilidade", type=float, default=0, metavar="SEG",
                     help="roda SEG segundos sem janela, registrando FPS e memória (teste dos 10 minutos)")

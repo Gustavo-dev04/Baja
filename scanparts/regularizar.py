@@ -1,0 +1,227 @@
+"""Regularização do desenho: a foto tem perspectiva, sombra e ruído, mas a peça real costuma ser simétrica e ter
+poucos tamanhos de furo. Aqui:
+  1. detecta a simetria da peça (espelho em 1 ou 2 eixos, giro de 180° ou 90°) olhando a forma E os furos;
+  2. se achar, tira a média da forma e dos furos entre as partes iguais (o desenho fica simétrico e homogêneo);
+  3. agrupa os diâmetros parecidos num valor só (ex.: 10× Ø9,9 e 6× Ø7,1).
+Se a peça não for simétrica, só o passo 3 acontece. Tudo em pixels; quem chama converte para o desenho.
+"""
+import math
+
+import cv2
+import numpy as np
+
+# operações de simetria no referencial alinhado (centro na origem, y para baixo)
+OPS = {
+    "espelho_v": np.array([[-1, 0], [0, 1]]),    # espelho no eixo vertical (esquerda <-> direita)
+    "espelho_h": np.array([[1, 0], [0, -1]]),    # espelho no eixo horizontal (cima <-> baixo)
+    "giro180": np.array([[-1, 0], [0, -1]]),
+    "giro90": np.array([[0, -1], [1, 0]]),
+}
+IOU_MIN = 0.88        # forma: sobreposição mínima da máscara com a cópia espelhada/girada (peça com < 4 furos)
+IOU_MIN_COM_FUROS = 0.78
+FUROS_MIN = 0.8       # furos: fração mínima que tem par na posição espelhada/girada
+AGRUPA_GRUPOS = 1.2  # tamanhos de furo diferentes: medianas a pelo menos 20% uma da outra
+
+
+def _aplicar(A, op):
+    """Aplica a operação a uma imagem quadrada com o centro da peça no meio."""
+    if op == "espelho_v":
+        return A[:, ::-1]
+    if op == "espelho_h":
+        return A[::-1, :]
+    if op == "giro180":
+        return A[::-1, ::-1]
+    if op == "giro90":
+        return np.rot90(A, -1)   # mesmo sentido da matriz OPS["giro90"] com y para baixo
+    return A
+
+
+def _iou(a, b):
+    u = np.logical_or(a, b).sum()
+    return np.logical_and(a, b).sum() / u if u else 0.0
+
+
+def _matriz(centro, ang, S):
+    M = cv2.getRotationMatrix2D((float(centro[0]), float(centro[1])), ang, 1.0)
+    M[:, 2] += (S - 1) / 2 - np.asarray(centro, float)
+    return M
+
+
+def _canvas(cheia, centro, ang, S):
+    """Máscara girada de `ang` graus em volta do centro, num quadrado S×S com o centro no meio."""
+    M = _matriz(centro, ang, S)
+    return cv2.warpAffine(cheia, M, (S, S), flags=cv2.INTER_NEAREST) > 0, M
+
+
+def _grupo(geradores):
+    """Fecha o conjunto de matrizes (grupo de simetria) a partir dos geradores."""
+    els = [np.eye(2, dtype=int)]
+    novos = [OPS[g] for g in geradores]
+    while novos:
+        m = novos.pop()
+        if any((m == e).all() for e in els):
+            continue
+        els.append(m)
+        novos += [m @ e for e in els] + [e @ m for e in els]
+    return els
+
+
+def _nome_grupo(n, geradores):
+    if n == 8:
+        return "simetria em 4 eixos (giro de 90°)"
+    if n == 4 and "giro90" in geradores:
+        return "simetria de giro de 90°"
+    if n == 4:
+        return "simetria em 2 eixos"
+    if "giro180" in geradores:
+        return "simetria de giro de 180°"
+    return "simetria em 1 eixo"
+
+
+def _particao(v, k):
+    """Melhor divisão de v (ordenado) em k grupos contíguos: menor soma das variâncias. n pequeno, força bruta."""
+    import itertools
+    n = len(v)
+    melhor = None
+    for cortes in itertools.combinations(range(1, n), k - 1):
+        g = np.split(np.arange(n), cortes)
+        custo = sum(((v[i] - v[i].mean()) ** 2).sum() for i in g)
+        if melhor is None or custo < melhor[0]:
+            melhor = (custo, g)
+    return melhor
+
+
+def agrupar_diametros(d):
+    """Junta diâmetros parecidos num valor só. Aceita 2 ou 3 tamanhos se os grupos estiverem bem separados
+    (medianas a pelo menos AGRUPA de distância e a divisão explicando a maior parte da variação)."""
+    d = np.asarray(d, float)
+    if len(d) == 0:
+        return d, []
+    ordem = np.argsort(d)
+    v = d[ordem]
+    total = ((v - v.mean()) ** 2).sum() + 1e-9
+    escolha = [np.arange(len(v))]
+    for k in (2, 3):
+        if len(v) < k:
+            break
+        custo, g = _particao(v, k)
+        meds = [np.median(v[i]) for i in g]
+        if all(b >= AGRUPA_GRUPOS * a for a, b in zip(meds[:-1], meds[1:])) and 1 - custo / total >= 0.75:
+            escolha = g
+        else:
+            break
+    if len(escolha) == 1 and v[-1] > AGRUPA_GRUPOS * v[0]:
+        return d, []          # tamanhos espalhados sem grupos claros (foto muito inclinada): não força nada
+    out = d.copy()
+    for i in escolha:
+        out[ordem[i]] = np.median(v[i])
+    return out, [(len(i), float(np.median(v[i]))) for i in sorted(escolha, key=lambda i: -len(i))]
+
+
+def regularizar(cheia, centros, diams):
+    """cheia: máscara da peça (uint8); centros: (N,2) px; diams: (N,) px.
+    Devolve dict com contorno (px, referencial alinhado), centros, diams, giro (graus) e descrição."""
+    centros = np.asarray(centros, float).reshape(-1, 2)
+    diams = np.asarray(diams, float).reshape(-1)
+    m = cv2.moments(cheia, binaryImage=True)
+    if m["m00"] == 0:
+        return None
+    # centro: o dos furos (mais confiável que a máscara, que sofre com sombra e perspectiva); sem furos, o da máscara
+    c_masc = np.array([m["m10"] / m["m00"], m["m01"] / m["m00"]])
+    c = centros.mean(axis=0) if len(centros) >= 4 else c_masc
+    if np.linalg.norm(c - c_masc) > 0.15 * math.sqrt(m["m00"]):
+        c = c_masc                       # furos muito fora do centro da peça: não é padrão simétrico
+    ys, xs = np.nonzero(cheia)
+    R = float(np.hypot(xs - c[0], ys - c[1]).max()) * 1.05
+    S = int(2 * R) | 1
+    tol = max(0.6 * np.median(diams), 0.03 * R) if len(diams) else 0.03 * R
+
+    def nos_eixos(M):
+        return (centros @ M[:, :2].T + M[:, 2]) - (S - 1) / 2       # furos no referencial alinhado, centro na origem
+
+    def casamento(P, op, suave=False):
+        """Para cada furo, distância até o furo mais perto da posição transformada."""
+        if not len(P):
+            return np.zeros(0)
+        alvo = P @ OPS[op].T
+        d = np.linalg.norm(alvo[:, None, :] - P[None, :, :], axis=2).min(axis=1)
+        return np.exp(-(d / tol) ** 2) if suave else d
+
+    # 1) ângulo dos eixos de simetria: a forma (numa versão pequena) e os furos têm que bater com o espelho
+    f = min(1.0, 240.0 / S)
+    peq = cv2.resize(cheia, None, fx=f, fy=f, interpolation=cv2.INTER_NEAREST)
+    Sp = int(S * f) | 1
+
+    def nota(ang):
+        A, _ = _canvas(peq, c * f, ang, Sp)
+        P = nos_eixos(_matriz(c, ang, S))
+        n = 0.0
+        for op, B in (("espelho_v", A[:, ::-1]), ("espelho_h", A[::-1, :])):
+            h = casamento(P, op, suave=True).mean() if len(P) >= 4 else 0.0
+            n = max(n, _iou(A, B) + h)
+        return n
+    angs = np.arange(-45, 45, 1.0)
+    melhor = max(angs, key=nota)
+    melhor = max(np.arange(melhor - 1, melhor + 1.01, 0.25), key=nota)
+
+    A, M = _canvas(cheia, c, melhor, S)
+    P = nos_eixos(M)
+
+    def par(pontos, op):
+        d = casamento(pontos, op)
+        return np.where(d <= tol, 0, -1)
+
+    notas = {}
+    for op in OPS:
+        iou = _iou(A, _aplicar(A, op))
+        frac = (par(P, op) >= 0).mean() if len(P) else 1.0
+        notas[op] = (round(float(iou), 3), round(float(frac), 2))
+    # com 4+ furos batendo na posição transformada a evidência é forte e a forma (perspectiva, sombra) pode errar mais
+    def aceita(iou, frac):
+        if len(P) >= 6 and frac >= 0.9:          # muitos furos batendo: a simetria é da peça; a forma ruim é a foto
+            return iou >= 0.5
+        return iou >= (IOU_MIN_COM_FUROS if len(P) >= 4 else IOU_MIN) and frac >= FUROS_MIN
+    geradores = [op for op, (iou, frac) in notas.items() if aceita(iou, frac)]
+    G = _grupo(geradores) if geradores else [np.eye(2, dtype=int)]
+
+    # 2) média entre as partes iguais
+    if len(G) > 1:
+        soma = np.zeros(A.shape, np.float32)
+        for g in G:
+            op = next((k for k, v in OPS.items() if (v == g).all()), None)
+            if op is None:   # elemento composto: aplica como composição de giro90/espelhos via matriz
+                B = cv2.warpAffine(A.astype(np.uint8), np.c_[g.astype(float), (S - 1) / 2 * (1 - g.sum(axis=1))], (S, S),
+                                   flags=cv2.INTER_NEAREST)
+                soma += B > 0
+            elif (g == np.eye(2)).all():
+                soma += A
+            else:
+                soma += _aplicar(A, op)
+        A = soma / len(G) >= 0.5
+        novosP, novosD = P.copy(), diams.copy()
+        for i, p in enumerate(P):
+            est, ds = [], []
+            for g in G:
+                alvo = g @ p
+                d = np.linalg.norm(P - alvo, axis=1)
+                j = int(d.argmin())
+                if d[j] <= tol:
+                    est.append(np.linalg.inv(g) @ P[j])
+                    ds.append(diams[j])
+            if est:
+                novosP[i], novosD[i] = np.mean(est, axis=0), np.mean(ds)
+        P, diams = novosP, novosD
+        descricao = _nome_grupo(len(G), geradores)
+    else:
+        descricao = "sem simetria"
+
+    # 3) diâmetros agrupados
+    diams, grupos = agrupar_diametros(diams)
+
+    u = A.astype(np.uint8) * 255
+    cs, _ = cv2.findContours(u, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not cs:
+        return None
+    contorno = max(cs, key=cv2.contourArea).reshape(-1, 2).astype(float)
+    return {"contorno": contorno, "centros": P + (S - 1) / 2, "diams": diams, "giro": float(melhor),
+            "simetria": descricao, "notas": notas, "grupos": grupos, "cheia": u}

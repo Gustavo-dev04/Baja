@@ -93,6 +93,13 @@ python demo.py --source 0 --backend openvino --device AUTO
 
 **Dicas de foto:** peça **inteira** no quadro, com sobra de fundo em volta. Se encostar na borda, a tela mostra *"peca cortada - afaste a camera"* e o desenho não é gerado. Fundo liso e claro (folha sulfite) dá a melhor forma. Brilhos, riscos e caixas "vazias" (sem contraste) são descartados como falso furo. A **sombra** e a parede lateral escura coladas na peça são tiradas da forma automaticamente. Mesmo assim, luz **de cima** (luminária ou lanterna do celular na vertical) dá a forma mais limpa.
 
+**Desenho regularizado (padrão):** a foto tem perspectiva e sombra, então os furos de mesmo tamanho saem com diâmetros diferentes e a forma sai torta. Na tecla `s`, o programa:
+- detecta a **simetria** da peça (1 ou 2 eixos, giro de 180° ou 90°) pelos furos **e** pela forma;
+- se ela existir, tira a média entre as partes iguais (forma e furos simétricos);
+- **agrupa os diâmetros** parecidos (ex.: 10× Ø9,3 e 6× Ø6,7).
+
+A nota 5 do desenho diz o que foi aplicado. Peça sem simetria só tem os diâmetros agrupados, e só quando os grupos são claros. Para o desenho fiel à foto, use `--sem-regularizar`.
+
 **Fallback:** se a webcam falhar, a demo **cai sozinha** para `demo_imagens/` (fotos reais da peça) e avisa no terminal.
 
 **Outras opções:**
@@ -157,6 +164,7 @@ No notebook, rode `python benchmark_pc.py`. Ele mede CPU, GPU e AUTO e **substit
 | `scanparts/camera.py` (novo) | Fonte `csi` / webcam / vídeo / pasta; captura em thread com fila de tamanho 1 |
 | `demo.py` (novo) | Tela cheia, FPS, **furos estáveis** (rastreador: confirma com 3 quadros, apaga após 10 faltas), **forma ao vivo** (FastSAM em thread), tecla `s` gerando PDF, DXF, STL e Fusion, fallback automático e `--teste-estabilidade` |
 | `fusion_addin/ScanParts` + `instalar_fusion.py` (novos) | Add-in que vigia `capturas/ultimo.json` e cria a peça no Fusion |
+| `scanparts/regularizar.py` (novo) | Simetria + diâmetros agrupados no desenho (`--sem-regularizar` desliga) |
 | `scanparts/desenho.py` | `exportar_stl` (peça 3D) e polilinha do contorno fechada (o Fusion acha o perfil) |
 | `scanparts/desenho.py` | Os modelos passam a ser carregados pelo `infer` (lógica e limiares iguais) |
 | `scanparts/mesa.py` | Porta serial também no Windows (COMx) |

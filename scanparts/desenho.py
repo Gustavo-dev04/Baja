@@ -205,7 +205,7 @@ def _suavizar(c, frac=0.004):
 
 
 # ---------------------------------------------------------------------------------------------- geometria
-def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, largura_mm=None):
+def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, largura_mm=None, regularizar=True):
     caixas, confs = _furos_yolo(img, modelo_furos, conf)
     caixas, confs = filtrar_furos(img, caixas, confs)
     centros = np.c_[(caixas[:, 0] + caixas[:, 2]) / 2, (caixas[:, 1] + caixas[:, 3]) / 2] if len(caixas) else np.zeros((0, 2))
@@ -224,24 +224,40 @@ def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, l
     manter = [i for i, (x, y) in enumerate(centros) if cv2.pointPolygonTest(poly, (float(x), float(y)), False) >= 0]
     caixas, confs, centros = caixas[manter], confs[manter], centros[manter]
 
+    # regularização: simetria + diâmetros agrupados (o desenho fica homogêneo; a foto tem perspectiva e ruído)
+    contorno_desenho = contorno_px
+    diams_px = 0.5 * ((caixas[:, 2] - caixas[:, 0]) + (caixas[:, 3] - caixas[:, 1])) if len(caixas) else np.zeros(0)
+    centros_desenho, reg = centros, None
+    if regularizar:
+        from .regularizar import regularizar as _reg
+        dentro = np.zeros(img.shape[:2], np.uint8)
+        cv2.drawContours(dentro, [contorno_px.astype(np.int32).reshape(-1, 1, 2)], -1, 255, -1)
+        reg = _reg(dentro, centros, diams_px)
+        if reg is not None:
+            contorno_desenho = _suavizar(reg["contorno"])
+            centros_desenho, diams_px = reg["centros"], reg["diams"]
+
     # pixels -> unidades do desenho (Y para cima)
-    (_, _), (rw, rh), _ = cv2.minAreaRect(contorno_px.astype(np.float32))
+    (_, _), (rw, rh), _ = cv2.minAreaRect(contorno_desenho.astype(np.float32))
     tamanho_px = max(rw, rh)                     # maior dimensão da peça na orientação dela (não na da foto)
     escala = (largura_mm if largura_mm else 100.0) / tamanho_px
-    P = np.c_[contorno_px[:, 0], -contorno_px[:, 1]] * escala
+    P = np.c_[contorno_desenho[:, 0], -contorno_desenho[:, 1]] * escala
     ents, info = segmentar_contorno(P, passo=0.4, raio_reta=200, min_reta=4.0, tol_arco=0.6, desvio_aceito=1.5)
     for e in ents:   # contorno de foto vira polilinha: fecha (último ponto = primeiro) para o CAD achar o perfil
         if e.tipo == "polilinha" and len(ents) == 1 and math.dist(e.pontos[0], e.pontos[-1]) > 1e-6:
             e.pontos.append(e.pontos[0])
 
     furos = []
-    for (x0, y0, x1, y1), c, (cx, cy) in zip(caixas, confs, centros):
-        diam = 0.5 * ((x1 - x0) + (y1 - y0)) * escala
+    for dpx, c, (cx, cy) in zip(diams_px, confs, centros_desenho):
+        diam = float(dpx) * escala
         furos.append({"centro": (cx * escala, -cy * escala), "raio_cad": round(diam / 2, 2), "diametro_cad": round(diam, 2),
                       "redondo": True, "confianca_ia": round(float(c), 3), "origem": "IA" if c > 0 else "geometria", "interpretacao": {"texto": "Furo"}})
     res = {"contorno": ents, "contorno_info": info, "contorno_pontos_mm": P, "furos": furos,
            "escala": "mm aprox." if largura_mm else "sem escala", "largura_informada_mm": largura_mm}
-    res = alinhar(res)
+    if reg is not None:
+        res["regularizacao"] = {k: reg[k] for k in ("simetria", "giro", "notas", "grupos")}
+    # regularizado: o referencial já está nos eixos de simetria, só translada; senão, alinha pela maior aresta reta
+    res = alinhar(res, angulo=0.0 if reg is not None and reg["simetria"] != "sem simetria" else None)
     for k, f in enumerate(res["furos"], 1):
         f["rotulo"] = f"F{k}"
         f["interpretacao"] = {"texto": f"F{k}"}
@@ -330,6 +346,12 @@ def folha_pdf(res, caminho: Path, nome_peca="Peça", espessura=None, desenho_n="
              "2. Contorno: segmentação FastSAM; furos: YOLO11n (equipe).",
              ("3. Cotas aproximadas, escala pela largura informada." if un == "mm" else "3. SEM ESCALA: proporções da foto (maior dim. = 100 un.)."),
              "4. Conferir medidas críticas com paquímetro."]
+    reg = res.get("regularizacao")
+    if reg:
+        partes = ([reg["simetria"]] if reg["simetria"] != "sem simetria" else []) + \
+                 ([f"{len(reg['grupos'])} diâmetro(s) de furo"] if reg["grupos"] else [])
+        if partes:
+            notas.append("5. Regularizado: " + "; ".join(partes) + ".")
     for i, t in enumerate(notas):
         ax.text(24, 54 - i * 4, t, fontsize=6.5, weight="bold" if i == 0 else "normal")
 
