@@ -1,18 +1,26 @@
 """ScanParts – demonstração ao vivo (notebook Windows com OpenVINO, ou Jetson).
 
     python demo.py --source 0 --backend openvino --device GPU
-    python demo.py --source csi                          (Jetson, IMX219)
-    python demo.py --source demo_imagens                 (sem câmera: gira entre as fotos da pasta)
+    python demo.py --source http://192.168.15.3:4747/video          (DroidCam pelo Wi-Fi)
+    python demo.py --source csi                                     (Jetson, IMX219)
+    python demo.py --source demo_imagens                            (sem câmera: fotos de exemplo)
 
-Na tela: a câmera ao vivo com os furos que a IA acha (YOLO11n), a contagem e o FPS.
-Teclas:  s = captura e gera o DESENHO TÉCNICO (abre numa janela e salva em capturas/)
-         f = tela cheia liga/desliga      q (ou Esc) = sair
-Se a webcam falhar, cai sozinho para --fallback (pasta de imagens) e avisa no terminal.
+Na tela, ao vivo:
+  * FUROS: a nossa IA (YOLO11n) + rastreamento entre quadros (o furo só aparece depois de confirmado
+    em alguns quadros e só some depois de sumir por vários: a contagem fica estável);
+  * FORMA: o contorno da peça (FastSAM), recalculado em segundo plano a cada ~1 s.
+Teclas:  s = gera a PEÇA: desenho técnico (PDF), DXF, peça 3D (STL) e script do Fusion; abre o desenho e a
+             peça 3D e, se o add-in estiver instalado (python instalar_fusion.py), o Fusion cria a peça sozinho
+         f = tela cheia      q (ou Esc) = sair
 """
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import platform
 import sys
+import threading
 import time
 import traceback
 from datetime import datetime
@@ -28,41 +36,147 @@ from scanparts import camera, infer  # noqa: E402
 
 JANELA = "ScanParts – IA embarcada"
 VERDE = (60, 255, 158)
+AMARELO = (0, 210, 255)
+CAPTURAS = RAIZ / "capturas"
+TRAVA_SAM = threading.Lock()          # o FastSAM é usado pela thread da forma e pela tecla 's'
 
 
-def desenhar_overlay(img, caixas, confs, fps, n_furos, fonte_desc, msg=None):
+# ------------------------------------------------------------------------------------- furos estáveis
+def _iou(a, b):
+    x0, y0, x1, y1 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
+    i = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+    u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i
+    return i / u if u > 0 else 0.0
+
+
+class RastreadorFuros:
+    """Liga as caixas de um quadro às do anterior (IoU). Confirma com N acertos, apaga depois de M faltas."""
+
+    def __init__(self, confirmar=3, esquecer=10, conf_novo=0.35):
+        self.trilhas = []          # dicts: caixa (suavizada), conf, acertos, faltas
+        self.confirmar, self.esquecer, self.conf_novo = confirmar, esquecer, conf_novo
+
+    def atualizar(self, caixas, confs):
+        livres = list(range(len(caixas)))
+        pares = sorted(((_iou(t["caixa"], caixas[j]), i, j) for i, t in enumerate(self.trilhas) for j in livres), reverse=True)
+        usadas_t, usadas_d = set(), set()
+        for iou, i, j in pares:
+            if iou < 0.25 or i in usadas_t or j in usadas_d:
+                continue
+            t = self.trilhas[i]
+            t["caixa"] = [0.6 * a + 0.4 * b for a, b in zip(t["caixa"], caixas[j])]
+            t["conf"] = 0.7 * t["conf"] + 0.3 * confs[j]
+            t["acertos"] += 1
+            t["faltas"] = 0
+            usadas_t.add(i); usadas_d.add(j)
+        for i, t in enumerate(self.trilhas):
+            if i not in usadas_t:
+                t["faltas"] += 1
+        for j in livres:
+            if j not in usadas_d and confs[j] >= self.conf_novo:
+                self.trilhas.append({"caixa": list(caixas[j]), "conf": confs[j], "acertos": 1, "faltas": 0})
+        self.trilhas = [t for t in self.trilhas if t["faltas"] <= self.esquecer]
+
+    def confirmados(self):
+        return [t for t in self.trilhas if t["acertos"] >= self.confirmar]
+
+
+# ------------------------------------------------------------------------------------- forma ao vivo
+class FormaAoVivo(threading.Thread):
+    """Recalcula o contorno da peça em segundo plano (não trava o vídeo)."""
+
+    def __init__(self, intervalo=1.0):
+        super().__init__(daemon=True)
+        self.intervalo = intervalo
+        self.entrada = None            # (img, caixas)
+        self.contorno = None           # Nx2 px
+        self.rodando = True
+        self.t_ult = 0.0
+
+    def enviar(self, img, caixas):
+        if time.time() - self.t_ult >= self.intervalo:
+            self.entrada = (img, caixas)
+
+    def run(self):
+        from scanparts import desenho
+        while self.rodando:
+            if self.entrada is None:
+                time.sleep(0.05)
+                continue
+            img, caixas = self.entrada
+            self.entrada = None
+            self.t_ult = time.time()
+            try:
+                cx = np.array(caixas, float).reshape(-1, 4)
+                centros = np.c_[(cx[:, 0] + cx[:, 2]) / 2, (cx[:, 1] + cx[:, 3]) / 2] if len(cx) else np.zeros((0, 2))
+                with TRAVA_SAM:
+                    contorno, _ = desenho._mascara_peca(img, desenho.MODELO_SAM, centros, cx)
+                self.contorno = contorno
+            except Exception:
+                self.contorno = None
+
+
+# ------------------------------------------------------------------------------------- tela
+def desenhar_overlay(img, trilhas, contorno, fps, fonte_desc, msg=None):
     o = img
     h, w = o.shape[:2]
     e = max(0.6, w / 1280)
-    for (x0, y0, x1, y1), c in zip(caixas, confs):
-        cv2.rectangle(o, (int(x0), int(y0)), (int(x1), int(y1)), VERDE, max(2, int(2 * e)))
-        cv2.putText(o, f"{c:.2f}", (int(x0), max(15, int(y0) - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5 * e, VERDE, max(1, int(e)), cv2.LINE_AA)
+    if contorno is not None:
+        cv2.polylines(o, [contorno.astype(np.int32).reshape(-1, 1, 2)], True, VERDE, max(2, int(3 * e)), cv2.LINE_AA)
+    for t in trilhas:
+        x0, y0, x1, y1 = map(int, t["caixa"])
+        cv2.rectangle(o, (x0, y0), (x1, y1), AMARELO, max(2, int(2 * e)))
     faixa = o.copy()
     cv2.rectangle(faixa, (0, 0), (w, int(52 * e)), (0, 0, 0), -1)
     cv2.addWeighted(faixa, 0.55, o, 0.45, 0, o)
+    forma = "Forma: OK" if contorno is not None else "Forma: procurando..."
     cv2.putText(o, "ScanParts", (int(14 * e), int(36 * e)), cv2.FONT_HERSHEY_SIMPLEX, 1.0 * e, VERDE, int(2 * e), cv2.LINE_AA)
-    cv2.putText(o, f"Furos: {n_furos}   FPS: {fps:4.1f}   {fonte_desc}", (int(200 * e), int(34 * e)),
+    cv2.putText(o, f"Furos: {len(trilhas)}   {forma}   FPS: {fps:4.1f}", (int(200 * e), int(34 * e)),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.7 * e, (255, 255, 255), max(1, int(2 * e)), cv2.LINE_AA)
-    rodape = msg or "s = gerar desenho tecnico   f = tela cheia   q = sair"
-    cv2.putText(o, rodape, (int(14 * e), h - int(16 * e)), cv2.FONT_HERSHEY_SIMPLEX, 0.6 * e, (255, 255, 255), max(1, int(2 * e)), cv2.LINE_AA)
+    rodape = msg or f"s = gerar peca (desenho + DXF + 3D + Fusion)   f = tela cheia   q = sair   |   {fonte_desc}"
+    cv2.putText(o, rodape, (int(14 * e), h - int(16 * e)), cv2.FONT_HERSHEY_SIMPLEX, 0.55 * e, (255, 255, 255), max(1, int(2 * e)), cv2.LINE_AA)
     return o
 
 
-def gerar_desenho(img, args):
-    """Mesmo fluxo do comando 'desenhar': IA (furos + contorno) -> DXF, Fusion, folha PDF/PNG."""
+# ------------------------------------------------------------------------------------- gerar a peça
+def gerar_peca(img, args):
+    """IA (furos + contorno) -> desenho técnico PDF/PNG, DXF, STL, script do Fusion; avisa o add-in do Fusion."""
     from scanparts import desenho
     from scanparts.exportar import exportar_dxf, exportar_fusion
-    pasta = RAIZ / "capturas" / datetime.now().strftime("%Y%m%d_%H%M%S")
+    pasta = CAPTURAS / datetime.now().strftime("%Y%m%d_%H%M%S")
     pasta.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(pasta / "foto.jpg"), img)
-    res = desenho.analisar(img, desenho.MODELO_FUROS, desenho.MODELO_SAM, args.conf, args.largura_mm)
+    with TRAVA_SAM:
+        res = desenho.analisar(img, desenho.MODELO_FUROS, desenho.MODELO_SAM, args.conf, args.largura_mm)
     cv2.imwrite(str(pasta / "conferencia.jpg"), desenho.conferencia(img, res))
     exportar_dxf(pasta / "peca.dxf", res["contorno"], res["furos"], args.espessura)
     exportar_fusion(pasta / "peca_fusion.py", res["contorno"], res["furos"], args.espessura)
     desenho.folha_pdf(res, pasta / "desenho_tecnico.pdf", args.nome, args.espessura)
+    try:
+        desenho.exportar_stl(res, pasta / "peca_3d.stl", args.espessura)
+    except Exception as e:
+        print(f"AVISO: peça 3D (STL) não gerada: {e}")
+    # o add-in do Fusion vigia este arquivo e cria a peça num design novo
+    (CAPTURAS / "ultimo.json").write_text(json.dumps({"script": str(pasta / "peca_fusion.py"), "pasta": str(pasta),
+                                                      "nome": args.nome, "furos": len(res["furos"])}, ensure_ascii=False),
+                                          encoding="utf-8")
     return pasta, res
 
 
+def abrir_arquivo(caminho: Path):
+    """Abre com o programa padrão do sistema (PDF -> leitor, STL -> Visualizador 3D no Windows)."""
+    try:
+        if platform.system() == "Windows":
+            os.startfile(str(caminho))                     # noqa: S606
+        elif platform.system() == "Darwin":
+            os.system(f'open "{caminho}"')
+        else:
+            os.system(f'xdg-open "{caminho}" >/dev/null 2>&1 &')
+    except Exception as e:
+        print(f"AVISO: não abriu {caminho.name}: {e}")
+
+
+# ------------------------------------------------------------------------------------- teste sem janela
 def _memoria_mb():
     try:
         import psutil
@@ -72,43 +186,46 @@ def _memoria_mb():
 
 
 def teste_estabilidade(cap, modelo, args):
-    """Loop da demo sem janela: inferência contínua + 1 desenho técnico por minuto; imprime FPS e memória."""
+    """Loop da demo sem janela: inferência contínua + 1 peça gerada por minuto; imprime FPS e memória."""
     t0 = t_rel = time.time()
     n = n_rel = 0
     mem0 = _memoria_mb()
-    desenhos = 0
+    pecas = 0
     try:
         while time.time() - t0 < args.teste_estabilidade:
             img = cap.ler()
             if img is None:
                 continue
-            modelo.predict(img, conf=args.conf, **infer.kwargs_predict(args.imgsz))
+            modelo.predict(img, conf=args.conf_ao_vivo, **infer.kwargs_predict(args.imgsz))
             n += 1; n_rel += 1
             if time.time() - t_rel >= 60:
                 try:
-                    gerar_desenho(img, args); desenhos += 1
+                    gerar_peca(img, args); pecas += 1
                 except Exception as e:
-                    print(f"  desenho falhou nesta imagem: {e}")
+                    print(f"  peça falhou nesta imagem: {e}")
                 print(f"[{(time.time() - t0) / 60:4.1f} min] FPS {n_rel / (time.time() - t_rel):5.1f} | memória {_memoria_mb():7.1f} MB "
-                      f"(início {mem0:.1f}) | desenhos gerados {desenhos}", flush=True)
+                      f"(início {mem0:.1f}) | peças geradas {pecas}", flush=True)
                 t_rel, n_rel = time.time(), 0
     finally:
         cap.parar()
     print(f"OK: {n} quadros em {(time.time() - t0) / 60:.1f} min, FPS médio {n / (time.time() - t0):.1f}, "
-          f"memória {mem0:.0f} -> {_memoria_mb():.0f} MB, {desenhos} desenhos")
+          f"memória {mem0:.0f} -> {_memoria_mb():.0f} MB, {pecas} peças")
 
 
+# ------------------------------------------------------------------------------------- principal
 def main():
     ap = argparse.ArgumentParser(description="ScanParts – demo ao vivo")
-    ap.add_argument("--source", default="0", help="0 (webcam), csi (Jetson), video.mp4 ou pasta de imagens")
+    ap.add_argument("--source", default="0", help="0 (webcam), URL do DroidCam, csi (Jetson), video.mp4 ou pasta de imagens")
     ap.add_argument("--fallback", default=str(RAIZ / "demo_imagens"), help="usado se a fonte principal falhar")
     ap.add_argument("--backend", default="openvino", choices=["openvino", "torch", "tensorrt"])
     ap.add_argument("--device", default="AUTO", choices=["GPU", "CPU", "AUTO"])
     ap.add_argument("--imgsz", type=int, default=640, help="entrada do modelo ao vivo (não muda a captura)")
-    ap.add_argument("--conf", type=float, default=0.35)
+    ap.add_argument("--conf", type=float, default=0.35, help="confiança para gerar a peça (igual ao comando desenhar)")
+    ap.add_argument("--conf-ao-vivo", type=float, default=0.25, help="confiança por quadro ao vivo (o rastreador filtra)")
     ap.add_argument("--nome", default="Peça")
     ap.add_argument("--espessura", type=float, default=3.0)
     ap.add_argument("--largura-mm", type=float, default=None)
+    ap.add_argument("--sem-abrir", action="store_true", help="não abre o PDF e a peça 3D depois do 's'")
     ap.add_argument("--janela", action="store_true", help="começa em janela em vez de tela cheia")
     ap.add_argument("--teste-estabilidade", type=float, default=0, metavar="SEG",
                     help="roda SEG segundos sem janela, registrando FPS e memória (teste dos 10 minutos)")
@@ -119,7 +236,6 @@ def main():
     t0 = time.time()
     modelo = infer.yolo(RAIZ / "ia" / "modelos" / "furos_v1.pt", args.imgsz)
     infer.aquecer(modelo, args.imgsz, 5)
-    # modelos do desenho técnico (furos em 1280 + contorno FastSAM): carrega já, para a tecla 's' não demorar
     from scanparts import desenho
     infer.aquecer(infer.yolo(desenho.MODELO_FUROS, 1280), 1280, 2)
     infer.aquecer(infer.fastsam(desenho.MODELO_SAM, 1024), 1024, 1)
@@ -135,6 +251,10 @@ def main():
 
     if args.teste_estabilidade:
         return teste_estabilidade(cap, modelo, args)
+
+    rastreador = RastreadorFuros(conf_novo=args.conf)
+    forma = FormaAoVivo()
+    forma.start()
 
     cv2.namedWindow(JANELA, cv2.WINDOW_NORMAL)
     cheia = not args.janela
@@ -153,15 +273,18 @@ def main():
                     cap = camera.CapturaThread(fonte)
                 continue
             try:
-                r = modelo.predict(img, conf=args.conf, **infer.kwargs_predict(args.imgsz))[0]
-                caixas, confs = r.boxes.xyxy.tolist(), r.boxes.conf.tolist()
+                r = modelo.predict(img, conf=args.conf_ao_vivo, **infer.kwargs_predict(args.imgsz))[0]
+                rastreador.atualizar(r.boxes.xyxy.tolist(), r.boxes.conf.tolist())
             except Exception as e:      # quadro ruim: pula e continua
                 print(f"AVISO: quadro ignorado ({e})")
                 continue
+            trilhas = rastreador.confirmados()
+            forma.enviar(img, [t["caixa"] for t in trilhas])
             agora = time.time()
-            fps = 0.9 * fps + 0.1 * (1.0 / max(agora - t_ant, 1e-6)) if fps else 1.0 / max(agora - t_ant, 1e-6)
+            inst = 1.0 / max(agora - t_ant, 1e-6)
+            fps = 0.9 * fps + 0.1 * inst if fps else inst
             t_ant = agora
-            tela = desenhar_overlay(img.copy(), caixas, confs, fps, len(caixas), desc, msg if agora < msg_ate else None)
+            tela = desenhar_overlay(img.copy(), trilhas, forma.contorno, fps, desc, msg if agora < msg_ate else None)
             cv2.imshow(JANELA, tela)
             k = cv2.waitKey(1) & 0xFF
             if k in (ord("q"), 27):
@@ -170,20 +293,25 @@ def main():
                 cheia = not cheia
                 cv2.setWindowProperty(JANELA, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN if cheia else cv2.WINDOW_NORMAL)
             if k == ord("s"):
-                cv2.imshow(JANELA, desenhar_overlay(img.copy(), caixas, confs, fps, len(caixas), desc, "Gerando desenho tecnico..."))
+                cv2.imshow(JANELA, desenhar_overlay(img.copy(), trilhas, forma.contorno, fps, desc, "Gerando a peca..."))
                 cv2.waitKey(1)
                 try:
-                    pasta, res = gerar_desenho(img, args)
+                    pasta, res = gerar_peca(img, args)
                     folha = cv2.imread(str(pasta / "desenho_tecnico.png"))
                     cv2.namedWindow("Desenho técnico", cv2.WINDOW_NORMAL)
                     cv2.imshow("Desenho técnico", folha)
-                    msg = f"Desenho salvo em capturas/{pasta.name}  ({len(res['furos'])} furos)"
+                    if not args.sem_abrir:
+                        abrir_arquivo(pasta / "desenho_tecnico.pdf")
+                        if (pasta / "peca_3d.stl").exists():
+                            abrir_arquivo(pasta / "peca_3d.stl")
+                    msg = f"Peca gerada: capturas/{pasta.name}  ({len(res['furos'])} furos) - PDF, DXF, STL e Fusion"
                     print(msg)
                 except Exception:
                     traceback.print_exc()
-                    msg = "Nao deu para gerar o desenho desta imagem (veja o terminal). Tente outra posicao/luz."
+                    msg = "Nao deu para gerar a peca desta imagem (veja o terminal). Ajuste posicao/luz e tente de novo."
                 msg_ate = time.time() + 6
     finally:
+        forma.rodando = False
         cap.parar()
         cv2.destroyAllWindows()
 

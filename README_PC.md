@@ -2,7 +2,16 @@
 
 O Jetson ficou indisponível. Esta branch (`pc-demo`) roda a demonstração no notebook usando **OpenVINO**: nada de CUDA ou TensorRT. O código do Jetson continua igual e pode ser escolhido por opção (`--backend torch|tensorrt`, `--source csi`).
 
-**O que a demo faz:** a câmera mostra a peça ao vivo e a **nossa IA (YOLO11n)** marca os furos, com contagem e FPS na tela. A tecla **`s`** captura a imagem e gera o **desenho técnico**: o FastSAM recorta o contorno, e saem a folha A4 em 1º diedro (PDF/PNG), o DXF e o script do Fusion, tudo salvo em `capturas/<data_hora>/`.
+**O que a demo faz:**
+- **Ao vivo**, a câmera mostra a peça com:
+  - os **furos** que a nossa IA (YOLO11n) encontra, com rastreamento entre quadros para a contagem não piscar;
+  - a **forma** da peça (contorno pelo FastSAM, recalculado em segundo plano a cada ~1 s).
+- Na tecla **`s`**, gera a **peça** em `capturas/<data_hora>/`:
+  - desenho técnico A4 em 1º diedro (PDF/PNG);
+  - DXF;
+  - **peça 3D (STL)**, que abre sozinha no Visualizador 3D do Windows;
+  - script do Fusion.
+- Com o **add-in** instalado (seção 4b), o **Fusion cria a peça sozinho**: esboço, furos e extrusão num design novo.
 
 ## 1. Preparar o notebook (uma vez)
 
@@ -72,7 +81,7 @@ python demo.py --source 0 --backend openvino --device GPU
 ```
 
 **Teclas:**
-- **`s`:** gera o desenho técnico da imagem atual (abre numa janela e salva em `capturas/`);
+- **`s`:** gera a peça (desenho PDF + DXF + STL + script do Fusion), abre o desenho e a peça 3D e avisa o Fusion. `--sem-abrir` desliga a abertura automática;
 - **`f`:** liga ou desliga a tela cheia;
 - **`q`** ou **Esc:** sai.
 
@@ -94,6 +103,20 @@ Também dá para gerar o desenho de uma foto, sem a demo:
 ```bat
 python -m scanparts desenhar demo_imagens\01_flange_fundo_escuro.jpg --saida desenho --backend openvino --device GPU
 ```
+
+## 4b. Fusion abrindo a peça sozinho (add-in)
+
+Rode uma vez:
+
+```bat
+python instalar_fusion.py
+```
+
+Abra ou reinicie o **Fusion** e confira se o **ScanParts** aparece rodando em *Utilitários → Scripts e suplementos → aba Suplementos*. Se não aparecer, selecione-o e clique em **Executar**, marcando *Executar na inicialização*.
+
+Daí em diante, com o Fusion aberto, cada **`s`** na demo cria um design novo com a peça.
+
+**Plano B, sem add-in:** em *Utilitários → Scripts e suplementos → +*, escolha o `capturas\<data_hora>\peca_fusion.py` e clique em **Executar** (antes, abra um design novo).
 
 ## 5. FPS medido
 
@@ -118,7 +141,8 @@ No notebook, rode `python benchmark_pc.py`. Ele mede CPU, GPU e AUTO e **substit
 | Detecção de furos em 10 imagens (4 fotos reais + 6 sintéticas), conf. 0,35 | Mesmo número de furos; **pior IoU 0,952**; maior diferença de confiança 0,09 |
 | Desenho técnico, 3 imagens (`demo_imagens/`) | Mesmos furos (14, 17 e 4); dimensões com diferença ≤ 0,2 %; posição dos furos com diferença ≤ 0,47 (escala de 100) |
 | Estabilidade: 10 min seguidos (`demo.py --teste-estabilidade 600`, inferência contínua + 1 desenho por minuto) | 18.159 quadros, FPS estável (29,7–30,6), 9 desenhos, memória estabilizada em 1,46–1,55 GB, sem crescer, sem travar |
-| Janela real da demo (display virtual, teclas simuladas `s`, `f`, `q`) | Fallback da webcam para `demo_imagens/` OK; desenho gerado e exibido; saída limpa |
+| Janela real da demo (display virtual, teclas simuladas `s`, `f`, `q`) | Fallback da webcam para `demo_imagens/` OK; furos estáveis e "Forma: OK" ao vivo; peça gerada (PDF, DXF, STL estanque, script do Fusion que compila); saída limpa |
+| Rastreador com a IA "piscando" (cada furo em só 70% dos quadros, falsos esporádicos) | Contagem bruta trocou de valor 224 vezes (3 a 10); rastreada, **1 vez** (10 a 11) |
 
 ## 7. O que mudou e o que é de cada plataforma
 
@@ -126,7 +150,9 @@ No notebook, rode `python benchmark_pc.py`. Ele mede CPU, GPU e AUTO e **substit
 |---|---|
 | `scanparts/infer.py` (novo) | Backend `torch` / `openvino` / `tensorrt` e device `GPU`/`CPU`/`AUTO`. Faz a conversão para OpenVINO, liga o `CACHE_DIR`, faz o warmup e cuida dos nomes de dispositivo do Ultralytics (`xpu`, ou `intel:gpu` nas versões antigas) |
 | `scanparts/camera.py` (novo) | Fonte `csi` / webcam / vídeo / pasta; captura em thread com fila de tamanho 1 |
-| `demo.py` (novo) | Tela cheia, FPS, furos ao vivo, tecla `s` para o desenho, fallback automático e `--teste-estabilidade` |
+| `demo.py` (novo) | Tela cheia, FPS, **furos estáveis** (rastreador: confirma com 3 quadros, apaga após 10 faltas), **forma ao vivo** (FastSAM em thread), tecla `s` gerando PDF, DXF, STL e Fusion, fallback automático e `--teste-estabilidade` |
+| `fusion_addin/ScanParts` + `instalar_fusion.py` (novos) | Add-in que vigia `capturas/ultimo.json` e cria a peça no Fusion |
+| `scanparts/desenho.py` | `exportar_stl` (peça 3D) e polilinha do contorno fechada (o Fusion acha o perfil) |
 | `scanparts/desenho.py` | Os modelos passam a ser carregados pelo `infer` (lógica e limiares iguais) |
 | `scanparts/mesa.py` | Porta serial também no Windows (COMx) |
 | `scanparts/__main__.py` | `desenhar` ganhou `--backend` e `--device` |

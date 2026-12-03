@@ -1,0 +1,13 @@
+{
+  "autodeskProduct": "Fusion360",
+  "type": "addin",
+  "id": "8f3c2d1e-5b7a-4c19-9e0d-2a6b4f7c1e35",
+  "author": "Equipe ScanParts - Fatec Santo André",
+  "description": {
+    "": "ScanParts: recebe a peça gerada pela demo (tecla s) e cria o esboço + extrusão automaticamente."
+  },
+  "version": "1.0.0",
+  "runOnStartup": true,
+  "supportedOS": "windows|mac",
+  "editEnabled": true
+}

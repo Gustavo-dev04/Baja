@@ -7,3 +7,7 @@ pyserial>=3.5   # mesa giratória (Arduino pela USB)
 # IA (comando "desenhar": YOLO dos furos + FastSAM do contorno; traz o matplotlib junto):
 ultralytics>=8.3
 matplotlib>=3.7
+# peça 3D (STL) do comando desenhar/demo
+trimesh>=4.0
+shapely>=2.0
+mapbox-earcut>=1.0

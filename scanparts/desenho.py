@@ -140,6 +140,9 @@ def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, l
     escala = (largura_mm if largura_mm else 100.0) / tamanho_px
     P = np.c_[contorno_px[:, 0], -contorno_px[:, 1]] * escala
     ents, info = segmentar_contorno(P, passo=0.4, raio_reta=200, min_reta=4.0, tol_arco=0.6, desvio_aceito=1.5)
+    for e in ents:   # contorno de foto vira polilinha: fecha (último ponto = primeiro) para o CAD achar o perfil
+        if e.tipo == "polilinha" and len(ents) == 1 and math.dist(e.pontos[0], e.pontos[-1]) > 1e-6:
+            e.pontos.append(e.pontos[0])
 
     furos = []
     for (x0, y0, x1, y1), c, (cx, cy) in zip(caixas, confs, centros):
@@ -263,3 +266,20 @@ def folha_pdf(res, caminho: Path, nome_peca="Peça", espessura=None, desenho_n="
     fig.savefig(caminho)
     fig.savefig(Path(caminho).with_suffix(".png"), dpi=150)
     plt.close(fig)
+
+
+# ---------------------------------------------------------------------------------------------- peça 3D (STL)
+def exportar_stl(res, caminho: Path, espessura: float = 3.0):
+    """Extruda o contorno (descontando os furos) e salva uma malha STL: abre direto no Visualizador 3D do Windows."""
+    import trimesh
+    from shapely.geometry import Point, Polygon
+
+    ext = amostrar_entidades(res["contorno"], 0.5)
+    chapa = Polygon(ext).buffer(0)
+    for f in res["furos"]:
+        chapa = chapa.difference(Point(*f["centro"]).buffer(f["raio_cad"], resolution=24))
+    if chapa.geom_type != "Polygon":
+        chapa = max(chapa.geoms, key=lambda g: g.area)
+    malha = trimesh.creation.extrude_polygon(chapa, espessura)
+    malha.export(str(caminho))
+    return caminho

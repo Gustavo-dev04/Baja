@@ -10,6 +10,10 @@ pillow>=9.0
 matplotlib>=3.7
 pyserial>=3.5
 psutil>=5.9
+# peça 3D (STL) gerada na tecla s
+trimesh>=4.0
+shapely>=2.0
+mapbox-earcut>=1.0
 onnx>=1.15
 # opcional, só se o FP16 ficar abaixo de ~5 FPS (quantização INT8):
 # nncf>=2.10
