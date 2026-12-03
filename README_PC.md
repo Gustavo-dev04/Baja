@@ -9,7 +9,7 @@ O Jetson ficou indisponível. Esta branch (`pc-demo`) roda a demonstração no n
 - Na tecla **`s`**, gera a **peça** em `capturas/<data_hora>/`:
   - desenho técnico A4 em 1º diedro (PDF/PNG);
   - DXF;
-  - **peça 3D (STL)**, que abre sozinha no Visualizador 3D do Windows;
+  - **peça 3D (STL)**;
   - script do Fusion.
 - Com o **add-in** instalado (seção 4b), o **Fusion cria a peça sozinho**: esboço, furos e extrusão num design novo.
 
@@ -81,7 +81,7 @@ python demo.py --source 0 --backend openvino --device AUTO
 ```
 
 **Teclas:**
-- **`s`:** gera a peça (desenho PDF + DXF + STL + script do Fusion), abre o desenho e a peça 3D e avisa o Fusion. `--sem-abrir` desliga a abertura automática;
+- **`s`:** gera a peça (desenho PDF + DXF + STL + script do Fusion), abre o desenho, abre o Fusion se estiver fechado e avisa o add-in. `--sem-abrir` desliga a abertura automática;
 - **`f`:** liga ou desliga a tela cheia;
 - **`q`** ou **Esc:** sai.
 
@@ -90,6 +90,8 @@ python demo.py --source 0 --backend openvino --device AUTO
 - `video.mp4`: um vídeo.
 - `demo_imagens`: pasta de fotos.
 - `csi`: a IMX219 no Jetson.
+
+**Dicas de foto:** peça **inteira** no quadro, com sobra de fundo em volta. Se encostar na borda, a tela mostra *"peca cortada - afaste a camera"* e o desenho não é gerado. Fundo liso e claro (folha sulfite) dá a melhor forma. Brilhos e riscos pequenos de baixo contraste são descartados como falso furo.
 
 **Fallback:** se a webcam falhar, a demo **cai sozinha** para `demo_imagens/` (fotos reais da peça) e avisa no terminal.
 

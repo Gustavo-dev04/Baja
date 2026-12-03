@@ -9,8 +9,7 @@ Na tela, ao vivo:
   * FUROS: a nossa IA (YOLO11n) + rastreamento entre quadros (o furo só aparece depois de confirmado
     em alguns quadros e só some depois de sumir por vários: a contagem fica estável);
   * FORMA: o contorno da peça (FastSAM), recalculado em segundo plano a cada ~1 s.
-Teclas:  s = gera a PEÇA: desenho técnico (PDF), DXF, peça 3D (STL) e script do Fusion; abre o desenho e a
-             peça 3D e, se o add-in estiver instalado (python instalar_fusion.py), o Fusion cria a peça sozinho
+Teclas:  s = gera a PEÇA: desenho técnico (PDF), DXF, peça 3D (STL) e script do Fusion; abre o desenho e, se o add-in estiver instalado (python instalar_fusion.py), o Fusion cria a peça sozinho
          f = tela cheia      q (ou Esc) = sair
 """
 from __future__ import annotations
@@ -90,6 +89,7 @@ class FormaAoVivo(threading.Thread):
         self.intervalo = intervalo
         self.entrada = None            # (img, caixas)
         self.contorno = None           # Nx2 px
+        self.cortada = False
         self.rodando = True
         self.t_ult = 0.0
 
@@ -111,13 +111,14 @@ class FormaAoVivo(threading.Thread):
                 centros = np.c_[(cx[:, 0] + cx[:, 2]) / 2, (cx[:, 1] + cx[:, 3]) / 2] if len(cx) else np.zeros((0, 2))
                 with TRAVA_SAM:
                     contorno, _ = desenho._mascara_peca(img, desenho.MODELO_SAM, centros, cx)
-                self.contorno = contorno
+                self.cortada = desenho.toca_borda(contorno, img.shape)
+                self.contorno = None if self.cortada else contorno
             except Exception:
                 self.contorno = None
 
 
 # ------------------------------------------------------------------------------------- tela
-def desenhar_overlay(img, trilhas, contorno, fps, fonte_desc, msg=None):
+def desenhar_overlay(img, trilhas, contorno, fps, fonte_desc, msg=None, cortada=False):
     o = img
     h, w = o.shape[:2]
     e = max(0.6, w / 1280)
@@ -129,7 +130,7 @@ def desenhar_overlay(img, trilhas, contorno, fps, fonte_desc, msg=None):
     faixa = o.copy()
     cv2.rectangle(faixa, (0, 0), (w, int(52 * e)), (0, 0, 0), -1)
     cv2.addWeighted(faixa, 0.55, o, 0.45, 0, o)
-    forma = "Forma: OK" if contorno is not None else "Forma: procurando..."
+    forma = "Forma: OK" if contorno is not None else ("Forma: peca cortada - afaste a camera" if cortada else "Forma: procurando...")
     cv2.putText(o, "ScanParts", (int(14 * e), int(36 * e)), cv2.FONT_HERSHEY_SIMPLEX, 1.0 * e, VERDE, int(2 * e), cv2.LINE_AA)
     cv2.putText(o, f"Furos: {len(trilhas)}   {forma}   FPS: {fps:4.1f}", (int(200 * e), int(34 * e)),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.7 * e, (255, 255, 255), max(1, int(2 * e)), cv2.LINE_AA)
@@ -296,7 +297,9 @@ def main():
                 continue
             try:
                 r = modelo.predict(img, conf=args.conf_ao_vivo, **infer.kwargs_predict(args.imgsz))[0]
-                rastreador.atualizar(r.boxes.xyxy.tolist(), r.boxes.conf.tolist())
+                from scanparts.desenho import filtrar_furos
+                cx_ok, cf_ok = filtrar_furos(img, r.boxes.xyxy.tolist(), r.boxes.conf.tolist())
+                rastreador.atualizar(cx_ok.tolist(), cf_ok.tolist())
             except Exception as e:      # quadro ruim: pula e continua
                 print(f"AVISO: quadro ignorado ({e})")
                 continue
@@ -306,7 +309,7 @@ def main():
             inst = 1.0 / max(agora - t_ant, 1e-6)
             fps = 0.9 * fps + 0.1 * inst if fps else inst
             t_ant = agora
-            tela = desenhar_overlay(img.copy(), trilhas, forma.contorno, fps, desc, msg if agora < msg_ate else None)
+            tela = desenhar_overlay(img.copy(), trilhas, forma.contorno, fps, desc, msg if agora < msg_ate else None, forma.cortada)
             cv2.imshow(JANELA, tela)
             k = cv2.waitKey(1) & 0xFF
             if k in (ord("q"), 27):
@@ -325,13 +328,12 @@ def main():
                     if not args.sem_abrir:
                         abrir_fusion()
                         abrir_arquivo(pasta / "desenho_tecnico.pdf")
-                        if (pasta / "peca_3d.stl").exists():
-                            abrir_arquivo(pasta / "peca_3d.stl")
                     msg = f"Peca gerada: capturas/{pasta.name}  ({len(res['furos'])} furos) - PDF, DXF, STL e Fusion"
                     print(msg)
-                except Exception:
+                except Exception as e:
                     traceback.print_exc()
-                    msg = "Nao deu para gerar a peca desta imagem (veja o terminal). Ajuste posicao/luz e tente de novo."
+                    msg = ("Peca cortada: afaste a camera e tente de novo" if "cortada" in str(e)
+                           else "Nao deu para gerar a peca desta imagem (veja o terminal). Ajuste posicao/luz e tente de novo.")
                 msg_ate = time.time() + 6
     finally:
         forma.rodando = False

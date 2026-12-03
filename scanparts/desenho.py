@@ -39,6 +39,52 @@ def _furos_yolo(img, modelo, conf):
     return cx[manter], cf[manter]
 
 
+def filtrar_furos(img, caixas, confs, contraste_min=0.35, frac_lado_min=0.45, frac_pequeno=0.6):
+    """Descarta caixas que não são furo: riscos e brilhos do metal são bem menores que os furos de verdade e
+    têm pouco contraste entre o miolo e o anel em volta. Só cai quem é pequeno (< frac_pequeno da mediana)
+    E de baixo contraste, ou minúsculo (< frac_lado_min). Vale para furo escuro ou claro (contraluz)."""
+    caixas = np.asarray(caixas, float).reshape(-1, 4)
+    confs = np.asarray(confs, float).reshape(-1)
+    if not len(caixas):
+        return caixas, confs
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32) if img.ndim == 3 else img.astype(np.float32)
+    H, W = g.shape
+    lados = np.sqrt(np.maximum((caixas[:, 2] - caixas[:, 0]) * (caixas[:, 3] - caixas[:, 1]), 1))
+    # tamanho de referência só das detecções confiantes: muitos falsos pequenos puxariam a mediana para baixo
+    confiaveis = lados[confs >= 0.7]
+    med = np.median(confiaveis if len(confiaveis) >= 3 else lados)
+    manter = []
+    for i, ((x0, y0, x1, y1), lado) in enumerate(zip(caixas, lados)):
+        if len(caixas) < 3 or lado >= frac_pequeno * med:
+            manter.append(i)
+            continue
+        if lado < frac_lado_min * med:
+            continue
+        cx, cy, L = (x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0)
+        a0, a1 = int(max(0, cx - L)), int(min(W, cx + L + 1))
+        b0, b1 = int(max(0, cy - L)), int(min(H, cy + L + 1))
+        if a1 - a0 < 3 or b1 - b0 < 3:
+            continue
+        sub = g[b0:b1, a0:a1]
+        yy, xx = np.mgrid[b0:b1, a0:a1]
+        d = np.hypot(xx - cx, yy - cy)
+        miolo = sub[d < 0.3 * L]
+        anel = sub[(d > 0.65 * L) & (d < 1.0 * L)]
+        if miolo.size == 0 or anel.size == 0:
+            continue
+        ref = float(np.median(anel))
+        if abs(ref - float(miolo.mean())) / max(ref, 1.0) >= contraste_min:
+            manter.append(i)
+    return caixas[manter], confs[manter]
+
+
+def toca_borda(contorno_px, shape, margem=3):
+    """True se a peça encosta na borda da imagem (cortada: não dá para tirar a forma)."""
+    H, W = shape[:2]
+    c = np.asarray(contorno_px)
+    return bool(c[:, 0].min() <= margem or c[:, 1].min() <= margem or c[:, 0].max() >= W - 1 - margem or c[:, 1].max() >= H - 1 - margem)
+
+
 def _mascara_peca(img, modelo_sam, centros, caixas=()):
     """Entre as máscaras do FastSAM, escolhe a que (já preenchida) contém mais furos; empate -> maior área."""
     from . import infer
@@ -57,7 +103,9 @@ def _mascara_peca(img, modelo_sam, centros, caixas=()):
         dentro = sum(cheia[int(y), int(x)] > 0 for x, y in centros) if len(centros) else 0
         # a peça tem que conter as caixas dos furos inteiras (um pedaço de reflexo não contém)
         cobre = np.mean([(cheia[int(y0):int(y1) + 1, int(x0):int(x1) + 1] > 0).mean() for x0, y0, x1, y1 in caixas]) if len(caixas) else 1.0
-        candidatos.append((dentro, cobre >= 0.8, cheia.mean() / 255, cheia))
+        cs2, _ = cv2.findContours(cheia, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        inteira = not toca_borda(max(cs2, key=cv2.contourArea).reshape(-1, 2), cheia.shape)
+        candidatos.append((dentro, cobre >= 0.8 and inteira, cheia.mean() / 255, cheia))
     if not candidatos:
         raise RuntimeError("Nenhuma máscara compatível com a peça.")
     # mais furos dentro e cobrindo a região dos furos; entre essas, a MENOR (a peça, não o prato/mesa embaixo dela)
@@ -121,8 +169,12 @@ def _suavizar(c, frac=0.004):
 # ---------------------------------------------------------------------------------------------- geometria
 def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, largura_mm=None):
     caixas, confs = _furos_yolo(img, modelo_furos, conf)
+    caixas, confs = filtrar_furos(img, caixas, confs)
     centros = np.c_[(caixas[:, 0] + caixas[:, 2]) / 2, (caixas[:, 1] + caixas[:, 3]) / 2] if len(caixas) else np.zeros((0, 2))
     contorno_px, cheia = _mascara_peca(img, modelo_sam, centros, caixas)
+    if toca_borda(contorno_px, img.shape):
+        raise RuntimeError("A peça está cortada na imagem (encosta na borda). Afaste a câmera para a peça "
+                           "inteira aparecer, com uma sobra de fundo em volta.")
     extras = _furos_geometria(img, cheia, caixas)
     if len(extras):
         caixas = np.vstack([caixas, extras]) if len(caixas) else extras
