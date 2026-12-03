@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import traceback
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
@@ -140,15 +141,16 @@ def desenhar_overlay(img, trilhas, contorno, fps, fonte_desc, msg=None, cortada=
 
 
 # ------------------------------------------------------------------------------------- gerar a peça
-def gerar_peca(img, args):
-    """IA (furos + contorno) -> desenho técnico PDF/PNG, DXF, STL, script do Fusion; avisa o add-in do Fusion."""
+def gerar_peca(img, args, quadros=None):
+    """IA (furos + contorno) -> desenho técnico PDF/PNG, DXF, STL, script do Fusion; avisa o add-in do Fusion.
+    `quadros`: vários quadros seguidos (o último = img). Furos por maioria e forma por votação: resultado estável."""
     from scanparts import desenho
     from scanparts.exportar import exportar_dxf, exportar_fusion
     pasta = CAPTURAS / datetime.now().strftime("%Y%m%d_%H%M%S")
     pasta.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(pasta / "foto.jpg"), img)
     with TRAVA_SAM:
-        res = desenho.analisar(img, desenho.MODELO_FUROS, desenho.MODELO_SAM, args.conf, args.largura_mm,
+        res = desenho.analisar(quadros if quadros and len(quadros) > 1 else img, desenho.MODELO_FUROS, desenho.MODELO_SAM, args.conf, args.largura_mm,
                               regularizar=not args.sem_regularizar)
     cv2.imwrite(str(pasta / "conferencia.jpg"), desenho.conferencia(img, res))
     exportar_dxf(pasta / "peca.dxf", res["contorno"], res["furos"], args.espessura)
@@ -209,6 +211,16 @@ def _memoria_mb():
         return float("nan")
 
 
+def escolher_quadros(historico, n, janela=1.5):
+    """n quadros espalhados no último `janela` segundos (o último é o mais recente)."""
+    if n <= 1 or not historico:
+        return [historico[-1][1]] if historico else []
+    t_fim = historico[-1][0]
+    recentes = [q for t, q in historico if t_fim - t <= janela]
+    idx = np.linspace(0, len(recentes) - 1, min(n, len(recentes))).round().astype(int)
+    return [recentes[i] for i in sorted(set(idx))]
+
+
 def teste_estabilidade(cap, modelo, args):
     """Loop da demo sem janela: inferência contínua + 1 peça gerada por minuto; imprime FPS e memória."""
     t0 = t_rel = time.time()
@@ -250,6 +262,8 @@ def main():
     ap.add_argument("--espessura", type=float, default=3.0)
     ap.add_argument("--largura-mm", type=float, default=None)
     ap.add_argument("--sem-abrir", action="store_true", help="não abre o PDF e a peça 3D depois do 's'")
+    ap.add_argument("--quadros", type=int, default=5,
+                    help="quantos quadros do último 1,5 s a tecla s junta (furos por maioria, forma por votação); 1 = só o atual")
     ap.add_argument("--sem-regularizar", action="store_true",
                     help="desenho fiel à foto: sem aplicar simetria nem agrupar os diâmetros dos furos")
     ap.add_argument("--janela", action="store_true", help="começa em janela em vez de tela cheia")
@@ -288,6 +302,7 @@ def main():
         cv2.setWindowProperty(JANELA, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
 
     fps, t_ant, msg, msg_ate = 0.0, time.time(), None, 0
+    historico = deque(maxlen=20)           # um quadro a cada 0,1 s dos últimos 2 s (para a tecla s usar vários)
     try:
         while True:
             img = cap.ler()
@@ -306,6 +321,8 @@ def main():
             except Exception as e:      # quadro ruim: pula e continua
                 print(f"AVISO: quadro ignorado ({e})")
                 continue
+            if not historico or time.time() - historico[-1][0] >= 0.1:
+                historico.append((time.time(), img))
             trilhas = rastreador.confirmados()
             forma.enviar(img, [t["caixa"] for t in trilhas])
             agora = time.time()
@@ -324,7 +341,7 @@ def main():
                 cv2.imshow(JANELA, desenhar_overlay(img.copy(), trilhas, forma.contorno, fps, desc, "Gerando a peca..."))
                 cv2.waitKey(1)
                 try:
-                    pasta, res = gerar_peca(img, args)
+                    pasta, res = gerar_peca(img, args, escolher_quadros(historico, args.quadros))
                     folha = cv2.imread(str(pasta / "desenho_tecnico.png"))
                     cv2.namedWindow("Desenho técnico", cv2.WINDOW_NORMAL)
                     cv2.imshow("Desenho técnico", folha)

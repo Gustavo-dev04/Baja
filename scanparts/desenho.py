@@ -77,7 +77,28 @@ def filtrar_furos(img, caixas, confs, contraste_min=0.35, contraste_vazio=0.10, 
         if contraste < contraste_vazio or (pequeno and contraste < contraste_min):
             continue
         manter.append(i)
-    return caixas[manter], confs[manter]
+    return _sem_duplicatas(caixas[manter], confs[manter])
+
+
+def _sem_duplicatas(caixas, confs, frac=0.5):
+    """Furos de verdade não se sobrepõem: caixa com mais da metade da área dentro de outra é duplicata
+    (ex.: caixinha na borda de um furo). Fica a de maior confiança."""
+    if len(caixas) < 2:
+        return caixas, confs
+    area = (caixas[:, 2] - caixas[:, 0]) * (caixas[:, 3] - caixas[:, 1])
+    fora = set()
+    for i in np.argsort(-confs):
+        if i in fora:
+            continue
+        for j in range(len(caixas)):
+            if j == i or j in fora:
+                continue
+            w = min(caixas[i, 2], caixas[j, 2]) - max(caixas[i, 0], caixas[j, 0])
+            h = min(caixas[i, 3], caixas[j, 3]) - max(caixas[i, 1], caixas[j, 1])
+            if w > 0 and h > 0 and w * h > frac * min(area[i], area[j]):
+                fora.add(j)
+    ok = [k for k in range(len(caixas)) if k not in fora]
+    return caixas[ok], confs[ok]
 
 
 def toca_borda(contorno_px, shape, margem=3):
@@ -123,8 +144,62 @@ def _tirar_sombra(img, cheia, caixas=()):
     return cheia2
 
 
+def _mascara_fundo(img, centros, caixas):
+    """Segmentação clássica para fundo liso (folha sulfite, mesa lisa): o fundo é estimado pela borda da imagem e a
+    peça é o que difere dele em cor ou em textura (riscos do metal). Mais estável que o FastSAM nesse cenário.
+    Devolve a máscara preenchida, ou None se o fundo não for liso ou o resultado não convencer."""
+    H, W = img.shape[:2]
+    lab = cv2.cvtColor(cv2.GaussianBlur(img, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+    b = max(4, int(0.03 * min(H, W)))
+    borda = np.zeros((H, W), bool)
+    borda[:b] = borda[-b:] = True
+    borda[:, :b] = borda[:, -b:] = True
+    fundo = np.median(lab[borda], axis=0)
+    dist = np.linalg.norm(lab - fundo, axis=2)
+    if (dist[borda] < 20).mean() < 0.6:          # borda variada (madeira, mesa com objetos): não é fundo liso
+        return None
+    ruido = np.percentile(dist[borda], 90)
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    hp = g - cv2.GaussianBlur(g, (0, 0), 3)
+    tex = np.sqrt(cv2.blur(hp * hp, (9, 9)))
+    tex_ref = np.percentile(tex[borda], 90)
+    fg = (dist > max(12, 2.0 * min(ruido, 15))) | (tex > max(3, 1.8 * tex_ref))
+    lados = np.sqrt(np.prod(np.asarray(caixas, float).reshape(-1, 4)[:, 2:] - np.asarray(caixas, float).reshape(-1, 4)[:, :2], axis=1))
+    L = np.median(lados) if len(lados) else 0.03 * min(H, W)
+    k = max(3, int(0.35 * L)) | 1
+    el = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    fg = cv2.morphologyEx(fg.astype(np.uint8) * 255, cv2.MORPH_CLOSE, el)
+    fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, el)
+    # preenche os buracos (furos, que são escuros) antes de ver qual pedaço contém os furos
+    fora = np.zeros((H + 4, W + 4), np.uint8)
+    pad = cv2.copyMakeBorder(fg, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+    cv2.floodFill(pad, fora, (0, 0), 128)
+    fg = np.where(pad[1:-1, 1:-1] == 128, 0, 255).astype(np.uint8)
+    n, rot = cv2.connectedComponents(fg)
+    if n <= 1 or not len(centros):
+        return None
+    votos = np.bincount([rot[int(y), int(x)] for x, y in centros], minlength=n)
+    votos[0] = 0
+    if votos.max() < 0.9 * len(centros):          # a peça tem que conter (quase) todos os furos
+        return None
+    m = (rot == int(votos.argmax())).astype(np.uint8) * 255
+    cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    c = max(cs, key=cv2.contourArea)
+    if not (0.005 < cv2.contourArea(c) / (H * W) < 0.7):
+        return None
+    cheia = np.zeros_like(m)
+    cv2.drawContours(cheia, [c], -1, 255, -1)
+    return cheia
+
+
 def _mascara_peca(img, modelo_sam, centros, caixas=()):
-    """Entre as máscaras do FastSAM, escolhe a que (já preenchida) contém mais furos; empate -> maior área."""
+    """Máscara da peça. Fundo liso: segmentação clássica (estável). Senão, ou se ela falhar: FastSAM, escolhendo a
+    máscara que (já preenchida) contém mais furos."""
+    cheia = _mascara_fundo(img, centros, caixas)
+    if cheia is not None:
+        contorno, cheia2 = _acabar_mascara(img, cheia, caixas)
+        if not toca_borda(contorno, img.shape):      # (a sombra já saiu; se ainda encosta, tenta o FastSAM)
+            return contorno, cheia2
     from . import infer
     s = infer.fastsam(modelo_sam, 1024)(img, conf=0.3, iou=0.8, retina_masks=True, **infer.kwargs_predict(1024))[0]
     if s.masks is None:
@@ -150,8 +225,14 @@ def _mascara_peca(img, modelo_sam, centros, caixas=()):
     mx = max(c[0] for c in candidatos)
     bons = [c for c in candidatos if c[0] == mx and c[1]] or [c for c in candidatos if c[0] == mx]
     escolhida = min(bons, key=lambda c: c[2])
-    melhor = ((escolhida[0], escolhida[2]), escolhida[3])
-    cheia = _tirar_sombra(img, melhor[1], caixas)
+    if len(centros) >= 3 and escolhida[0] < 0.5 * len(centros):
+        raise RuntimeError("Não achei a forma da peça nesta imagem (a segmentação deixou a maioria dos furos de fora).")
+    return _acabar_mascara(img, escolhida[3], caixas)
+
+
+def _acabar_mascara(img, cheia, caixas):
+    """Tira a sombra, limpa vazamentos finos e devolve (contorno suavizado, máscara)."""
+    cheia = _tirar_sombra(img, cheia, caixas)
     # limpa "vazamentos" finos (sombra, reflexo) sem comer os cantos da peça
     d = int(max(3, 0.012 * math.sqrt(cheia.sum() / 255)))
     cheia = cv2.morphologyEx(cheia, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * d + 1, 2 * d + 1)))
@@ -204,12 +285,94 @@ def _suavizar(c, frac=0.004):
     return np.c_[np.convolve(ext[:, 0], k, "valid"), np.convolve(ext[:, 1], k, "valid")]
 
 
+def _fundir_quadros(quadros, modelo_furos, modelo_sam, conf, n_sam=3):
+    """Vários quadros -> um resultado estável. Furos: só os que aparecem na maioria dos quadros (posição média).
+    Forma: votação das máscaras do FastSAM. Os quadros são alinhados pelos furos (câmera que mexeu um pouco)."""
+    ref = quadros[-1]
+    dets = [filtrar_furos(q, *_furos_yolo(q, modelo_furos, conf)) for q in quadros]
+    cr = _centros(dets[-1][0])
+    lados_ref = np.sqrt(np.prod(dets[-1][0][:, 2:] - dets[-1][0][:, :2], axis=1)) if len(cr) else np.zeros(0)
+    tol = 0.5 * np.median(lados_ref) if len(cr) else 0
+    validos = []                                       # (índice, deslocamento em relação ao quadro de referência)
+    for i, (cx, _) in enumerate(dets):
+        if i == len(quadros) - 1:
+            validos.append((i, np.zeros(2)))
+            continue
+        c = _centros(cx)
+        if len(c) < 3 or len(cr) < 3:
+            continue
+        d = np.linalg.norm(c[:, None] - cr[None], axis=2)
+        j = d.argmin(axis=1)
+        par = d[np.arange(len(c)), j] <= 3 * tol      # aceita câmera que mexeu até ~1,5 furo
+        if par.sum() < 3:
+            continue
+        desl = np.median(c[par] - cr[j[par]], axis=0)
+        if np.median(np.linalg.norm(c[par] - desl - cr[j[par]], axis=1)) <= tol:
+            validos.append((i, desl))
+    # agrupa as caixas de todos os quadros válidos (já deslocadas para o referencial do último)
+    todas = [(b - np.r_[dl, dl], cf) for i, dl in validos for b, cf in zip(*dets[i])]
+    todas.sort(key=lambda t: -t[1])
+    grupos = []
+    for b, cf in todas:
+        c = (b[:2] + b[2:]) / 2
+        for g in grupos:
+            if np.linalg.norm(c - g["c"]) <= tol and len(g["b"]) < len(validos):
+                g["b"].append(b); g["cf"].append(cf); g["c"] = np.mean([(x[:2] + x[2:]) / 2 for x in g["b"]], axis=0)
+                break
+        else:
+            grupos.append({"b": [b], "cf": [cf], "c": c})
+    minimo = max(1, math.ceil(0.5 * len(validos) + 1e-9)) if len(validos) > 1 else 1
+    bons = [g for g in grupos if len(g["b"]) >= minimo]
+    caixas = np.array([np.median(g["b"], axis=0) for g in bons]).reshape(-1, 4)
+    confs = np.array([np.mean(g["cf"]) for g in bons])
+    caixas, confs = _sem_duplicatas(caixas, confs)
+    # forma: FastSAM em até n_sam quadros (o último e os mais distantes dele), alinhados e votados
+    outros = validos[:-1]
+    if outros and n_sam > 1:
+        idx = sorted(set(np.linspace(0, len(outros) - 1, min(n_sam - 1, len(outros))).round().astype(int)))
+        outros = [outros[k] for k in idx]
+    else:
+        outros = []
+    usar = [validos[-1]] + outros
+    soma, n = np.zeros(ref.shape[:2], np.float32), 0
+    for i, dl in usar:
+        cx_i = caixas + np.r_[dl, dl]
+        try:
+            _, cheia_i = _mascara_peca(quadros[i], modelo_sam, _centros(cx_i), cx_i)
+        except RuntimeError:
+            continue
+        M = np.float32([[1, 0, -dl[0]], [0, 1, -dl[1]]])
+        soma += cv2.warpAffine(cheia_i, M, (ref.shape[1], ref.shape[0]), flags=cv2.INTER_NEAREST) > 0
+        n += 1
+    if n == 0:
+        raise RuntimeError("A segmentação não encontrou a peça.")
+    cheia = ((soma / n) >= 0.5).astype(np.uint8) * 255
+    cs, _ = cv2.findContours(cheia, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    cheia = np.zeros_like(cheia)
+    cv2.drawContours(cheia, [max(cs, key=cv2.contourArea)], -1, 255, -1)
+    contorno = _suavizar(max(cs, key=cv2.contourArea).reshape(-1, 2).astype(float))
+    info = {"quadros": len(quadros), "quadros_validos": len(validos), "mascaras_votadas": n,
+            "furos_por_quadro": [len(d[0]) for d in dets]}
+    return ref, caixas, confs, contorno, cheia, info
+
+
+def _centros(caixas):
+    caixas = np.asarray(caixas, float).reshape(-1, 4)
+    return np.c_[(caixas[:, 0] + caixas[:, 2]) / 2, (caixas[:, 1] + caixas[:, 3]) / 2]
+
+
 # ---------------------------------------------------------------------------------------------- geometria
 def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, largura_mm=None, regularizar=True):
-    caixas, confs = _furos_yolo(img, modelo_furos, conf)
-    caixas, confs = filtrar_furos(img, caixas, confs)
-    centros = np.c_[(caixas[:, 0] + caixas[:, 2]) / 2, (caixas[:, 1] + caixas[:, 3]) / 2] if len(caixas) else np.zeros((0, 2))
-    contorno_px, cheia = _mascara_peca(img, modelo_sam, centros, caixas)
+    """img: uma foto, ou uma lista de quadros seguidos (mais estável: furos por maioria, forma por votação)."""
+    fusao = None
+    if isinstance(img, (list, tuple)):
+        img, caixas, confs, contorno_px, cheia, fusao = _fundir_quadros(list(img), modelo_furos, modelo_sam, conf)
+        centros = _centros(caixas)
+    else:
+        caixas, confs = _furos_yolo(img, modelo_furos, conf)
+        caixas, confs = filtrar_furos(img, caixas, confs)
+        centros = _centros(caixas)
+        contorno_px, cheia = _mascara_peca(img, modelo_sam, centros, caixas)
     if toca_borda(contorno_px, img.shape):
         raise RuntimeError("A peça está cortada na imagem (encosta na borda). Afaste a câmera para a peça "
                            "inteira aparecer, com uma sobra de fundo em volta.")
@@ -254,6 +417,8 @@ def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, l
                       "redondo": True, "confianca_ia": round(float(c), 3), "origem": "IA" if c > 0 else "geometria", "interpretacao": {"texto": "Furo"}})
     res = {"contorno": ents, "contorno_info": info, "contorno_pontos_mm": P, "furos": furos,
            "escala": "mm aprox." if largura_mm else "sem escala", "largura_informada_mm": largura_mm}
+    if fusao is not None:
+        res["fusao"] = fusao
     if reg is not None:
         res["regularizacao"] = {k: reg[k] for k in ("simetria", "giro", "notas", "grupos")}
     # regularizado: o referencial já está nos eixos de simetria, só translada; senão, alinha pela maior aresta reta

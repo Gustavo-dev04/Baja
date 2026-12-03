@@ -93,6 +93,11 @@ python demo.py --source 0 --backend openvino --device AUTO
 
 **Dicas de foto:** peça **inteira** no quadro, com sobra de fundo em volta. Se encostar na borda, a tela mostra *"peca cortada - afaste a camera"* e o desenho não é gerado. Fundo liso e claro (folha sulfite) dá a melhor forma. Brilhos, riscos e caixas "vazias" (sem contraste) são descartados como falso furo. A **sombra** e a parede lateral escura coladas na peça são tiradas da forma automaticamente. Mesmo assim, luz **de cima** (luminária ou lanterna do celular na vertical) dá a forma mais limpa.
 
+**Estabilidade (padrão):**
+- **Forma:** com fundo liso (folha sulfite), a forma vem de uma segmentação clássica. O fundo é medido pela borda da imagem, e a peça é o que difere dele em cor ou textura. É bem mais estável que o FastSAM nesse cenário e não roda rede. Com fundo variado, ou se ela falhar, entra o FastSAM.
+- **Vários quadros:** a tecla `s` junta **5 quadros** do último 1,5 s. Só entra furo que aparece na maioria deles, e a forma sai de uma votação. Furo falso que pisca em um quadro não entra. `--quadros 1` volta a usar só o quadro atual.
+- **Duplicatas:** caixa com mais da metade dentro de outra é descartada.
+
 **Desenho regularizado (padrão):** a foto tem perspectiva e sombra, então os furos de mesmo tamanho saem com diâmetros diferentes e a forma sai torta. Na tecla `s`, o programa:
 - detecta a **simetria** da peça (1 ou 2 eixos, giro de 180° ou 90°) pelos furos **e** pela forma;
 - se ela existir, tira a média entre as partes iguais (forma e furos simétricos);
