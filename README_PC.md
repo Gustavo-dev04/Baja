@@ -77,7 +77,7 @@ python benchmark_pc.py --n 20
 Duplo clique em **`run_demo.bat`**, ou:
 
 ```bat
-python demo.py --source 0 --backend openvino --device GPU
+python demo.py --source 0 --backend openvino --device AUTO
 ```
 
 **Teclas:**
@@ -123,13 +123,16 @@ Daí em diante, com o Fusion aberto, cada **`s`** na demo cria um design novo co
 No notebook, rode `python benchmark_pc.py`. Ele mede CPU, GPU e AUTO e **substitui a tabela abaixo**. Por enquanto, os valores são de referência e foram medidos no servidor de testes (Linux, Xeon com 4 threads, sem GPU Intel), não no i3.
 
 <!-- FPS_INICIO -->
-**Referência (servidor de testes Linux, Xeon 4 threads, sem GPU Intel – NÃO é o i3):** 03/12/2026. Rode `python benchmark_pc.py` no notebook para trocar pelos números reais (CPU × GPU × AUTO).
+**Medido no notebook da demo (Intel Core i3-1315U, Windows 11, GPU Intel UHD), 03/12/2026:**
 
-| Backend | Dispositivo | Precisão | FPS ao vivo (YOLO 640) | Abrir + aquecer | Gerar desenho técnico |
+| Backend | Dispositivo | Precisão | FPS ao vivo (YOLO 640) | Abrir + aquecer | Gerar a peça (desenho) |
 |---|---|---|---|---|---|
-| torch | CPU | FP32 (torch) | 22.0 | 3.8 s | 1.8 s |
-| openvino | CPU | FP16 | 39.4 | 0.4 s | 2.1 s |
-| openvino | AUTO | FP16 | 43.0 | 0.3 s | 1.6 s |
+| torch | CPU | FP32 (torch) | 10,8 | 43,9 s | 2,4 s |
+| openvino | CPU | FP16 | 10,4 | 5,9 s | 11,7 s |
+| openvino | GPU | FP16 | **54,0** | 21,5 s | 75,2 s |
+| openvino | **AUTO** | FP16 | **49,9** | **0,4 s** | **1,8 s** |
+
+**Use `--device AUTO` na apresentação.** O vídeo ao vivo roda na GPU (~50 FPS) e a geração da peça não trava. Em `GPU` puro, o FastSAM (entrada de tamanho variável) recompila na GPU e a primeira peça demora mais de 1 minuto. Os tempos de "abrir" já contam com o cache `ov_cache/`. Na primeira execução da máquina, compilar tudo leva mais.
 <!-- FPS_FIM -->
 
 **INT8 (NNCF):** só vale a pena se o FP16 ficar abaixo de ~5 FPS. No servidor de testes, o FP16 na CPU deu mais de 40 FPS, então não foi necessário. Também não há dados reais rotulados para calibrar a quantização sem mudar a precisão.
