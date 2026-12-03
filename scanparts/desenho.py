@@ -26,11 +26,10 @@ MODELO_SAM = RAIZ / "ia" / "modelos" / "FastSAM-s.pt"
 # ---------------------------------------------------------------------------------------------- visão (IA)
 def _furos_yolo(img, modelo, conf):
     """Roda o YOLO em duas escalas (furos grandes e pequenos no quadro) e junta as caixas (NMS)."""
-    from ultralytics import YOLO
-    m = YOLO(str(modelo))
+    from . import infer
     cx, cf = [], []
     for tam in (640, 1280):
-        r = m.predict(img, conf=conf, imgsz=tam, verbose=False)[0]
+        r = infer.yolo(modelo, tam).predict(img, conf=conf, **infer.kwargs_predict(tam))[0]
         cx += r.boxes.xyxy.tolist(); cf += r.boxes.conf.tolist()
     if not cx:
         return np.zeros((0, 4)), np.zeros(0)
@@ -42,8 +41,8 @@ def _furos_yolo(img, modelo, conf):
 
 def _mascara_peca(img, modelo_sam, centros, caixas=()):
     """Entre as máscaras do FastSAM, escolhe a que (já preenchida) contém mais furos; empate -> maior área."""
-    from ultralytics import FastSAM
-    s = FastSAM(str(modelo_sam))(img, imgsz=1024, conf=0.3, iou=0.8, retina_masks=True, verbose=False)[0]
+    from . import infer
+    s = infer.fastsam(modelo_sam, 1024)(img, conf=0.3, iou=0.8, retina_masks=True, **infer.kwargs_predict(1024))[0]
     if s.masks is None:
         raise RuntimeError("A segmentação não encontrou nenhum objeto na foto.")
     candidatos = []

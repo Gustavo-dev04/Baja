@@ -1,0 +1,130 @@
+# ScanParts no notebook (Windows + Intel i3-1315U + OpenVINO)
+
+O Jetson ficou indisponível. Esta branch (`pc-demo`) roda a demonstração no notebook usando **OpenVINO**: nada de CUDA ou TensorRT. O código do Jetson continua igual e pode ser escolhido por opção (`--backend torch|tensorrt`, `--source csi`).
+
+**O que a demo faz:** a câmera mostra a peça ao vivo e a **nossa IA (YOLO11n)** marca os furos, com contagem e FPS na tela. A tecla **`s`** captura a imagem e gera o **desenho técnico**: o FastSAM recorta o contorno, e saem a folha A4 em 1º diedro (PDF/PNG), o DXF e o script do Fusion, tudo salvo em `capturas/<data_hora>/`.
+
+## 1. Preparar o notebook (uma vez)
+
+- **Energia:** notebook **na tomada** e Windows em **"Melhor desempenho"** (Configurações → Sistema → Energia).
+- **Python:** **3.11** (python.org). Na instalação, marque *Add python.exe to PATH*.
+- **Driver de vídeo:** atualize o driver gráfico da Intel (Intel Driver & Support Assistant), para o OpenVINO enxergar a GPU integrada.
+
+## 2. Instalar
+
+No PowerShell ou Prompt, dentro da pasta do projeto:
+
+```bat
+git clone -b pc-demo <url-do-repositorio> Baja
+```
+
+```bat
+cd Baja
+```
+
+```bat
+py -3.11 -m venv .venv
+```
+
+```bat
+.venv\Scripts\activate
+```
+
+```bat
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+```
+
+```bat
+pip install -r requirements-pc.txt
+```
+
+Conferir se o OpenVINO enxerga a GPU:
+
+```bat
+python -c "import openvino as ov; print(ov.Core().available_devices)"
+```
+
+O certo é aparecer `['CPU', 'GPU']`. Se aparecer só `['CPU']`, atualize o driver Intel. A demo roda na CPU do mesmo jeito.
+
+## 3. Converter os modelos (uma vez, automático)
+
+Na primeira execução, o programa converte sozinho os pesos para **OpenVINO IR**, sem retreinar nem alterar os pesos:
+
+| Modelo | Uso | Conversão |
+|---|---|---|
+| `ia/modelos/furos_v1.pt` (YOLO11n da equipe) | furos ao vivo (640) e no desenho (640 + 1280) | FP16, entrada fixa |
+| `ia/modelos/FastSAM-s.pt` | contorno da peça no desenho (1024) | FP32, entrada dinâmica (contorno igual ao do PyTorch) |
+
+As pastas `ia/modelos/*_openvino_model/` e o cache de compilação `ov_cache/` são criados na hora e não vão para o git. Com o cache, **da segunda vez em diante a demo abre em poucos segundos**.
+
+Para converter antes, sem abrir a câmera:
+
+```bat
+python benchmark_pc.py --n 20
+```
+
+## 4. Rodar a demo
+
+Duplo clique em **`run_demo.bat`**, ou:
+
+```bat
+python demo.py --source 0 --backend openvino --device GPU
+```
+
+**Teclas:**
+- **`s`:** gera o desenho técnico da imagem atual (abre numa janela e salva em `capturas/`);
+- **`f`:** liga ou desliga a tela cheia;
+- **`q`** ou **Esc:** sai.
+
+**Opções de `--source`:**
+- `0`, `1`, …: webcam. No Windows usa DirectShow, MJPG e 1280×720.
+- `video.mp4`: um vídeo.
+- `demo_imagens`: pasta de fotos.
+- `csi`: a IMX219 no Jetson.
+
+**Fallback:** se a webcam falhar, a demo **cai sozinha** para `demo_imagens/` (fotos reais da peça) e avisa no terminal.
+
+**Outras opções:**
+- `--device GPU|CPU|AUTO`;
+- `--imgsz 640`: entrada do modelo; a captura não muda;
+- `--nome "Flange em X"`, `--espessura 3`, `--largura-mm 98`: usados no desenho.
+
+Também dá para gerar o desenho de uma foto, sem a demo:
+
+```bat
+python -m scanparts desenhar demo_imagens\01_flange_fundo_escuro.jpg --saida desenho --backend openvino --device GPU
+```
+
+## 5. FPS medido
+
+No notebook, rode `python benchmark_pc.py`. Ele mede CPU, GPU e AUTO e **substitui a tabela abaixo**. Por enquanto, os valores são de referência e foram medidos no servidor de testes (Linux, Xeon com 4 threads, sem GPU Intel), não no i3.
+
+<!-- FPS_INICIO -->
+(executar `python benchmark_pc.py` no notebook)
+<!-- FPS_FIM -->
+
+**INT8 (NNCF):** só vale a pena se o FP16 ficar abaixo de ~5 FPS. No servidor de testes, o FP16 na CPU deu mais de 40 FPS, então não foi necessário. Também não há dados reais rotulados para calibrar a quantização sem mudar a precisão.
+
+## 6. Validação (OpenVINO × PyTorch)
+
+| Teste | Resultado |
+|---|---|
+| Detecção de furos em 10 imagens (4 fotos reais + 6 sintéticas), conf. 0,35 | Mesmo número de furos; **pior IoU 0,952**; maior diferença de confiança 0,09 |
+| Desenho técnico, 3 imagens (`demo_imagens/`) | Mesmos furos (14, 17 e 4); dimensões com diferença ≤ 0,2 %; posição dos furos com diferença ≤ 0,47 (escala de 100) |
+| Estabilidade: 10 min seguidos (inferência contínua + 1 desenho por minuto) | ver `docs` / log no resumo do commit |
+
+## 7. O que mudou e o que é de cada plataforma
+
+| Arquivo | Mudança |
+|---|---|
+| `scanparts/infer.py` (novo) | Backend `torch` / `openvino` / `tensorrt` e device `GPU`/`CPU`/`AUTO`. Faz a conversão para OpenVINO, liga o `CACHE_DIR`, faz o warmup e cuida dos nomes de dispositivo do Ultralytics (`xpu`, ou `intel:gpu` nas versões antigas) |
+| `scanparts/camera.py` (novo) | Fonte `csi` / webcam / vídeo / pasta; captura em thread com fila de tamanho 1 |
+| `demo.py` (novo) | Tela cheia, FPS, furos ao vivo, tecla `s` para o desenho, fallback automático e `--teste-estabilidade` |
+| `scanparts/desenho.py` | Os modelos passam a ser carregados pelo `infer` (lógica e limiares iguais) |
+| `scanparts/mesa.py` | Porta serial também no Windows (COMx) |
+| `scanparts/__main__.py` | `desenhar` ganhou `--backend` e `--device` |
+| `benchmark_pc.py`, `run_demo.bat`, `requirements-pc.txt` | Novos |
+
+**Só do Jetson (intocado):** `scanparts/captura.py` (GStreamer `nvarguscamerasrc`), `--source csi` e `--backend torch` com CUDA automático.
+
+**Só do PC:** OpenVINO, DirectShow e `run_demo.bat`.

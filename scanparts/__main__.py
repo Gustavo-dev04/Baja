@@ -89,8 +89,9 @@ def cmd_medir(a):
 
 def cmd_desenhar(a):
     """Foto -> desenho técnico pela IA (sem calibração): contorno + furos, DXF, Fusion e folha PDF."""
-    from . import desenho
+    from . import desenho, infer
     from .exportar import exportar_dxf, exportar_fusion
+    infer.configurar(a.backend, a.device)
     t0 = time.time()
     img = cv2.imread(a.foto)
     if img is None:
@@ -196,6 +197,9 @@ def main(argv=None):
     p.add_argument("--modelo", default=str(Path(__file__).resolve().parent.parent / "ia" / "modelos" / "furos_v1.pt"))
     p.add_argument("--sam", default=str(Path(__file__).resolve().parent.parent / "ia" / "modelos" / "FastSAM-s.pt"))
     p.add_argument("--conf", type=float, default=0.35, help="confiança mínima da IA para aceitar um furo")
+    p.add_argument("--backend", default="torch", choices=["torch", "openvino", "tensorrt"],
+                   help="torch (padrão, Jetson/PC), openvino (notebook Intel), tensorrt (.engine no Jetson)")
+    p.add_argument("--device", default="AUTO", choices=["GPU", "CPU", "AUTO"], help="dispositivo do OpenVINO")
     p.set_defaults(f=cmd_desenhar)
     p = sub.add_parser("girar", help="gira a mesa (Arduino + L298N pela USB)")
     p.add_argument("--impulsos", type=int, default=1)

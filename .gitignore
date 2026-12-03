@@ -10,3 +10,8 @@ venv*/
 
 # modelos registrados (pequenos) podem ir para o repositório
 !ia/modelos/*.pt
+
+# notebook / OpenVINO (pc-demo)
+ov_cache/
+ia/modelos/*_openvino_model/
+capturas/

@@ -1,0 +1,141 @@
+"""Backend de inferência selecionável: torch (Jetson/PC) ou OpenVINO (notebook Intel).
+
+    from scanparts import infer
+    infer.configurar(backend="openvino", device="GPU")     # GPU | CPU | AUTO
+    m = infer.yolo("ia/modelos/furos_v1.pt", imgsz=640)      # exporta para OpenVINO na 1ª vez, depois só carrega
+
+Os pesos .pt não mudam: o OpenVINO usa uma cópia convertida (FP16) salva em ia/modelos/<nome>_<imgsz>_openvino_model/.
+No Jetson continua tudo como antes (backend torch, ou .engine do TensorRT se alguém exportar lá).
+"""
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parent.parent
+CACHE_DIR = RAIZ / "ov_cache"
+
+_cfg = {"backend": "torch", "device": "AUTO"}
+_cache_modelos = {}
+_core_com_cache = False
+
+
+def configurar(backend: str = "torch", device: str = "AUTO"):
+    backend, device = backend.lower(), device.upper()
+    if backend not in ("torch", "openvino", "tensorrt"):
+        raise ValueError("backend deve ser torch, openvino ou tensorrt")
+    if device not in ("GPU", "CPU", "AUTO"):
+        raise ValueError("device deve ser GPU, CPU ou AUTO")
+    _cfg.update(backend=backend, device=device)
+    if backend == "openvino":
+        _ativar_cache_openvino()
+
+
+def config() -> dict:
+    return dict(_cfg)
+
+
+def get_device():
+    """Dispositivo para o Ultralytics. torch: deixa o Ultralytics escolher (cuda no Jetson, cpu no PC)."""
+    if _cfg["backend"] != "openvino":
+        return None
+    import ultralytics
+    novo = tuple(int(x) for x in ultralytics.__version__.split(".")[:2]) >= (8, 4)
+    if novo:   # 8.4+: nomes do PyTorch, 'xpu' = GPU Intel, None = AUTO
+        return {"GPU": "xpu", "CPU": "cpu", "AUTO": None}[_cfg["device"]]
+    return {"GPU": "intel:gpu", "CPU": "intel:cpu", "AUTO": "intel:auto"}[_cfg["device"]]
+
+
+def _ativar_cache_openvino():
+    """Liga o cache de compilação (CACHE_DIR) em todo ov.Core que o Ultralytics criar: a demo abre rápido da 2ª vez."""
+    global _core_com_cache
+    if _core_com_cache:
+        return
+    import openvino as ov
+    CACHE_DIR.mkdir(exist_ok=True)
+    base = ov.Core
+
+    class _CoreComCache(base):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self.set_property({"CACHE_DIR": str(CACHE_DIR)})
+
+    ov.Core = _CoreComCache
+    _core_com_cache = True
+
+
+def _pasta_openvino(pt: Path, imgsz: int) -> Path:
+    return pt.with_name(f"{pt.stem}_{imgsz}_openvino_model")
+
+
+def exportar_openvino(pt: str | Path, imgsz: int, sam: bool = False) -> Path:
+    """Converte .pt -> OpenVINO IR FP16 (sem retreinar). Fica salvo; só roda uma vez por modelo/tamanho."""
+    pt = Path(pt)
+    destino = _pasta_openvino(pt, imgsz)
+    if (destino / f"{pt.stem}.xml").exists() or any(destino.glob("*.xml")):
+        return destino
+    from ultralytics import YOLO, FastSAM
+    if sam:
+        # FastSAM: entrada dinâmica (retangular, igual ao PyTorch) e FP32 – o contorno fica igual ao original.
+        # Só roda quando se gera um desenho (tecla 's'), então a velocidade aqui pesa pouco.
+        saida = Path(FastSAM(str(pt)).export(format="openvino", half=False, dynamic=True, imgsz=imgsz))
+    else:
+        saida = Path(YOLO(str(pt)).export(format="openvino", half=True, imgsz=imgsz))
+    if destino.exists():
+        shutil.rmtree(destino)
+    saida.rename(destino)
+    return destino
+
+
+def _sem_telemetria():
+    """Demo offline: não tenta mandar estatísticas de uso do Ultralytics pela rede."""
+    try:
+        from ultralytics import settings
+        if settings.get("sync", False):
+            settings.update({"sync": False})
+    except Exception:
+        pass
+
+
+def _carregar(pt: str | Path, imgsz: int, sam: bool):
+    _sem_telemetria()
+    from ultralytics import YOLO, FastSAM
+    classe = FastSAM if sam else YOLO
+    pt = Path(pt)
+    chave = (str(pt), imgsz, _cfg["backend"], _cfg["device"])
+    if chave in _cache_modelos:
+        return _cache_modelos[chave]
+    if _cfg["backend"] == "openvino":
+        pasta = str(exportar_openvino(pt, imgsz, sam))
+        modelo = classe(pasta) if sam else classe(pasta, task="detect")
+    elif _cfg["backend"] == "tensorrt":
+        engine = pt.with_suffix(".engine")
+        modelo = classe(str(engine if engine.exists() else pt))
+    else:
+        modelo = classe(str(pt))
+    _cache_modelos[chave] = modelo
+    return modelo
+
+
+def yolo(pt, imgsz=640):
+    return _carregar(pt, imgsz, sam=False)
+
+
+def fastsam(pt, imgsz=1024):
+    return _carregar(pt, imgsz, sam=True)
+
+
+def kwargs_predict(imgsz: int) -> dict:
+    kw = {"imgsz": imgsz, "verbose": False}
+    dev = get_device()
+    if _cfg["backend"] == "openvino" and dev is not None:
+        kw["device"] = dev
+    return kw
+
+
+def aquecer(modelo, imgsz: int, n: int = 3):
+    """Warmup: as primeiras inferências (compilação na GPU) não entram na medição nem atrasam a demo."""
+    import numpy as np
+    img = np.zeros((imgsz, imgsz, 3), np.uint8)
+    for _ in range(n):
+        modelo.predict(img, **kwargs_predict(imgsz))

@@ -15,9 +15,18 @@ class ErroMesa(RuntimeError):
 
 
 def encontrar_porta() -> str:
+    """Linux/Jetson: /dev/ttyACM*, /dev/ttyUSB*. Windows: COMx (via pyserial list_ports)."""
     portas = sorted(glob.glob("/dev/ttyACM*")) + sorted(glob.glob("/dev/ttyUSB*"))
     if not portas:
-        raise ErroMesa("Nenhum Arduino encontrado em /dev/ttyACM* ou /dev/ttyUSB*. Confira o cabo USB.")
+        try:
+            from serial.tools import list_ports
+            portas = [p.device for p in list_ports.comports()
+                      if any(k in f"{p.description} {p.manufacturer}".lower() for k in ("arduino", "ch340", "usb serial", "usb-serial"))]
+            portas = portas or [p.device for p in list_ports.comports()]
+        except ImportError:
+            pass
+    if not portas:
+        raise ErroMesa("Nenhum Arduino encontrado (Linux: /dev/ttyACM*, /dev/ttyUSB*; Windows: COMx). Confira o cabo USB.")
     return portas[0]
 
 

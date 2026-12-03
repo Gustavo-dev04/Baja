@@ -1,0 +1,15 @@
+# ScanParts – notebook Windows (Intel i3-1315U) com OpenVINO.  Python 3.10 ou 3.11.
+# Instale ANTES o PyTorch de CPU (só é usado para converter os modelos para OpenVINO na 1ª vez):
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+openvino>=2024.4
+ultralytics>=8.3
+opencv-python>=4.8
+numpy>=1.23
+ezdxf>=1.0
+pillow>=9.0
+matplotlib>=3.7
+pyserial>=3.5
+psutil>=5.9
+onnx>=1.15
+# opcional, só se o FP16 ficar abaixo de ~5 FPS (quantização INT8):
+# nncf>=2.10
