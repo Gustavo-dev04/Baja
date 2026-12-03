@@ -100,7 +100,13 @@ python -m scanparts desenhar demo_imagens\01_flange_fundo_escuro.jpg --saida des
 No notebook, rode `python benchmark_pc.py`. Ele mede CPU, GPU e AUTO e **substitui a tabela abaixo**. Por enquanto, os valores são de referência e foram medidos no servidor de testes (Linux, Xeon com 4 threads, sem GPU Intel), não no i3.
 
 <!-- FPS_INICIO -->
-(executar `python benchmark_pc.py` no notebook)
+**Referência (servidor de testes Linux, Xeon 4 threads, sem GPU Intel – NÃO é o i3):** 03/12/2026. Rode `python benchmark_pc.py` no notebook para trocar pelos números reais (CPU × GPU × AUTO).
+
+| Backend | Dispositivo | Precisão | FPS ao vivo (YOLO 640) | Abrir + aquecer | Gerar desenho técnico |
+|---|---|---|---|---|---|
+| torch | CPU | FP32 (torch) | 22.0 | 3.8 s | 1.8 s |
+| openvino | CPU | FP16 | 39.4 | 0.4 s | 2.1 s |
+| openvino | AUTO | FP16 | 43.0 | 0.3 s | 1.6 s |
 <!-- FPS_FIM -->
 
 **INT8 (NNCF):** só vale a pena se o FP16 ficar abaixo de ~5 FPS. No servidor de testes, o FP16 na CPU deu mais de 40 FPS, então não foi necessário. Também não há dados reais rotulados para calibrar a quantização sem mudar a precisão.
@@ -111,7 +117,8 @@ No notebook, rode `python benchmark_pc.py`. Ele mede CPU, GPU e AUTO e **substit
 |---|---|
 | Detecção de furos em 10 imagens (4 fotos reais + 6 sintéticas), conf. 0,35 | Mesmo número de furos; **pior IoU 0,952**; maior diferença de confiança 0,09 |
 | Desenho técnico, 3 imagens (`demo_imagens/`) | Mesmos furos (14, 17 e 4); dimensões com diferença ≤ 0,2 %; posição dos furos com diferença ≤ 0,47 (escala de 100) |
-| Estabilidade: 10 min seguidos (inferência contínua + 1 desenho por minuto) | ver `docs` / log no resumo do commit |
+| Estabilidade: 10 min seguidos (`demo.py --teste-estabilidade 600`, inferência contínua + 1 desenho por minuto) | 18.159 quadros, FPS estável (29,7–30,6), 9 desenhos, memória estabilizada em 1,46–1,55 GB, sem crescer, sem travar |
+| Janela real da demo (display virtual, teclas simuladas `s`, `f`, `q`) | Fallback da webcam para `demo_imagens/` OK; desenho gerado e exibido; saída limpa |
 
 ## 7. O que mudou e o que é de cada plataforma
 
