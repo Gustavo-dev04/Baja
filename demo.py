@@ -266,6 +266,8 @@ def main():
                     help="quantos quadros do último 1,5 s a tecla s junta (furos por maioria, forma por votação); 1 = só o atual")
     ap.add_argument("--sem-regularizar", action="store_true",
                     help="desenho fiel à foto: sem aplicar simetria nem agrupar os diâmetros dos furos")
+    ap.add_argument("--sem-forma-ia", action="store_true",
+                    help="não usa o modelo de forma treinado (volta para segmentação clássica/FastSAM)")
     ap.add_argument("--janela", action="store_true", help="começa em janela em vez de tela cheia")
     ap.add_argument("--teste-estabilidade", type=float, default=0, metavar="SEG",
                     help="roda SEG segundos sem janela, registrando FPS e memória (teste dos 10 minutos)")
@@ -279,6 +281,10 @@ def main():
     from scanparts import desenho
     infer.aquecer(infer.yolo(desenho.MODELO_FUROS, 1280), 1280, 2)
     infer.aquecer(infer.fastsam(desenho.MODELO_SAM, 1024), 1024, 1)
+    desenho.USAR_FORMA = not args.sem_forma_ia
+    if desenho.USAR_FORMA and desenho.MODELO_FORMA.exists():
+        infer.aquecer(infer.yolo_seg(desenho.MODELO_FORMA, 640), 640, 2)
+        print("Forma: modelo treinado com fotos da peça (forma_v1.pt)")
     print(f"Modelos prontos em {time.time() - t0:.1f} s (com o cache, as próximas aberturas são mais rápidas)")
 
     try:

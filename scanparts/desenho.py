@@ -2,7 +2,8 @@
 
 A IA faz o trabalho de visão:
   * YOLO11n treinado pela equipe (ia/modelos/furos_v1.pt) acha os furos;
-  * FastSAM (segmentação) recorta a peça; a máscara escolhida é a que contém os furos.
+  * YOLO11n-seg treinado com fotos da peça (ia/modelos/forma_v1.pt) recorta a FORMA; se faltar ou falhar,
+    segmentação clássica (fundo liso) e por último o FastSAM. A máscara escolhida é a que contém os furos.
 O resultado é a FORMA da peça e a POSIÇÃO/QUANTIDADE dos furos, em proporção.
 Sem --largura-mm o desenho sai "sem escala" (maior dimensão = 100 un.); com ela, as cotas viram mm aproximados.
 """
@@ -21,6 +22,8 @@ from .medicao import alinhar
 RAIZ = Path(__file__).resolve().parent.parent
 MODELO_FUROS = RAIZ / "ia" / "modelos" / "furos_v1.pt"
 MODELO_SAM = RAIZ / "ia" / "modelos" / "FastSAM-s.pt"
+MODELO_FORMA = RAIZ / "ia" / "modelos" / "forma_v1.pt"
+USAR_FORMA = True          # demo --sem-forma-ia desliga
 
 
 # ---------------------------------------------------------------------------------------------- visão (IA)
@@ -192,9 +195,48 @@ def _mascara_fundo(img, centros, caixas):
     return cheia
 
 
+def _mascara_ia(img, centros, conf=0.4):
+    """Máscara do modelo de forma treinado (YOLO11n-seg, classe 'peca'): a que contém mais furos. None se não achar."""
+    if not (USAR_FORMA and MODELO_FORMA.exists()):
+        return None
+    from . import infer
+    r = infer.yolo_seg(MODELO_FORMA, 640)(img, conf=conf, retina_masks=True, **infer.kwargs_predict(640))[0]
+    if r.masks is None or not len(r.masks):
+        return None
+    H, W = img.shape[:2]
+    melhor = None
+    for mk, cf in zip(r.masks.data.cpu().numpy(), r.boxes.conf.cpu().numpy()):
+        u = (cv2.resize(mk, (W, H), interpolation=cv2.INTER_LINEAR) > 0.5).astype(np.uint8) * 255 if mk.shape != (H, W) \
+            else (mk > 0.5).astype(np.uint8) * 255
+        cs, _ = cv2.findContours(u, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not cs:
+            continue
+        cheia = np.zeros_like(u)
+        cv2.drawContours(cheia, [max(cs, key=cv2.contourArea)], -1, 255, -1)
+        dentro = sum(cheia[min(H - 1, int(y)), min(W - 1, int(x))] > 0 for x, y in centros) if len(centros) else 0
+        if melhor is None or (dentro, cf) > melhor[:2]:
+            melhor = (dentro, float(cf), cheia)
+    if melhor is None:
+        return None
+    if len(centros) >= 3 and melhor[0] < 0.7 * len(centros):
+        return None                     # deixou furos de fora: não confia
+    area = melhor[2].mean() / 255
+    if not 0.005 <= area <= 0.7:
+        return None
+    return melhor[2]
+
+
 def _mascara_peca(img, modelo_sam, centros, caixas=()):
-    """Máscara da peça. Fundo liso: segmentação clássica (estável). Senão, ou se ela falhar: FastSAM, escolhendo a
-    máscara que (já preenchida) contém mais furos."""
+    """Máscara da peça. 1º o modelo de forma treinado com fotos da peça; depois a segmentação clássica (fundo liso);
+    por último o FastSAM, escolhendo a máscara que (já preenchida) contém mais furos."""
+    try:
+        cheia = _mascara_ia(img, centros)
+    except Exception:
+        cheia = None
+    if cheia is not None:
+        contorno, cheia2 = _acabar_mascara(img, cheia, caixas, sombra=False)   # o modelo já aprendeu a deixar a sombra
+        if not toca_borda(contorno, img.shape):
+            return contorno, cheia2
     cheia = _mascara_fundo(img, centros, caixas)
     if cheia is not None:
         contorno, cheia2 = _acabar_mascara(img, cheia, caixas)
@@ -230,9 +272,10 @@ def _mascara_peca(img, modelo_sam, centros, caixas=()):
     return _acabar_mascara(img, escolhida[3], caixas)
 
 
-def _acabar_mascara(img, cheia, caixas):
+def _acabar_mascara(img, cheia, caixas, sombra=True):
     """Tira a sombra, limpa vazamentos finos e devolve (contorno suavizado, máscara)."""
-    cheia = _tirar_sombra(img, cheia, caixas)
+    if sombra:
+        cheia = _tirar_sombra(img, cheia, caixas)
     # limpa "vazamentos" finos (sombra, reflexo) sem comer os cantos da peça
     d = int(max(3, 0.012 * math.sqrt(cheia.sum() / 255)))
     cheia = cv2.morphologyEx(cheia, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * d + 1, 2 * d + 1)))
@@ -508,7 +551,7 @@ def folha_pdf(res, caminho: Path, nome_peca="Peça", espessura=None, desenho_n="
 
     # notas
     notas = ["NOTAS:", f"1. Desenho gerado por IA a partir de foto ({len(res['furos'])} furos).",
-             "2. Contorno: segmentação FastSAM; furos: YOLO11n (equipe).",
+             "2. Contorno: YOLO11n-seg treinado com fotos da peça (reserva: FastSAM); furos: YOLO11n (equipe).",
              ("3. Cotas aproximadas, escala pela largura informada." if un == "mm" else "3. SEM ESCALA: proporções da foto (maior dim. = 100 un.)."),
              "4. Conferir medidas críticas com paquímetro."]
     reg = res.get("regularizacao")

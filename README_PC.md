@@ -94,7 +94,8 @@ python demo.py --source 0 --backend openvino --device AUTO
 **Dicas de foto:** peça **inteira** no quadro, com sobra de fundo em volta. Se encostar na borda, a tela mostra *"peca cortada - afaste a camera"* e o desenho não é gerado. Fundo liso e claro (folha sulfite) dá a melhor forma. Brilhos, riscos e caixas "vazias" (sem contraste) são descartados como falso furo. A **sombra** e a parede lateral escura coladas na peça são tiradas da forma automaticamente. Mesmo assim, luz **de cima** (luminária ou lanterna do celular na vertical) dá a forma mais limpa.
 
 **Estabilidade (padrão):**
-- **Forma:** com fundo liso (folha sulfite), a forma vem de uma segmentação clássica. O fundo é medido pela borda da imagem, e a peça é o que difere dele em cor ou textura. É bem mais estável que o FastSAM nesse cenário e não roda rede. Com fundo variado, ou se ela falhar, entra o FastSAM.
+- **Forma (modelo treinado):** `ia/modelos/forma_v1.pt` é um YOLO11n-seg (classe `peca`) treinado com as fotos da peça tiradas pelo `coletar.py`, já sem a sombra. É a 1ª opção ao vivo e na tecla `s`, com OpenVINO (~60 ms no CPU). Se ele deixar furos de fora ou não achar a peça, entram os métodos abaixo. `--sem-forma-ia` desliga.
+- **Forma (reserva):** com fundo liso (folha sulfite), a forma vem de uma segmentação clássica. O fundo é medido pela borda da imagem, e a peça é o que difere dele em cor ou textura. É bem mais estável que o FastSAM nesse cenário e não roda rede. Com fundo variado, ou se ela falhar, entra o FastSAM.
 - **Vários quadros:** a tecla `s` junta **5 quadros** do último 1,5 s. Só entra furo que aparece na maioria deles, e a forma sai de uma votação. Furo falso que pisca em um quadro não entra. `--quadros 1` volta a usar só o quadro atual.
 - **Duplicatas:** caixa com mais da metade dentro de outra é descartada.
 
@@ -104,6 +105,8 @@ python demo.py --source 0 --backend openvino --device AUTO
 - **agrupa os diâmetros** parecidos (ex.: 10× Ø9,3 e 6× Ø6,7).
 
 A nota 5 do desenho diz o que foi aplicado. Peça sem simetria só tem os diâmetros agrupados, e só quando os grupos são claros. Para o desenho fiel à foto, use `--sem-regularizar`.
+
+**Retreinar a forma com mais fotos:** `python coletar.py --source <câmera>` salva fotos limpas em `dados_forma/` (ESPAÇO = foto, `a` = automático). Gire e mude a peça de lugar, com e sem luz extra, sem a mão no quadro. Os rótulos (contorno da peça) e o treino foram feitos fora do repositório; o peso final fica em `ia/modelos/forma_v1.pt`.
 
 **Fallback:** se a webcam falhar, a demo **cai sozinha** para `demo_imagens/` (fotos reais da peça) e avisa no terminal.
 

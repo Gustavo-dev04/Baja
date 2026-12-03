@@ -72,8 +72,9 @@ def exportar_openvino(pt: str | Path, imgsz: int, sam: bool = False) -> Path:
     """Converte .pt -> OpenVINO IR FP16 (sem retreinar). Fica salvo; só roda uma vez por modelo/tamanho."""
     pt = Path(pt)
     destino = _pasta_openvino(pt, imgsz)
-    if (destino / f"{pt.stem}.xml").exists() or any(destino.glob("*.xml")):
-        return destino
+    xmls = list(destino.glob("*.xml")) if destino.exists() else []
+    if xmls and xmls[0].stat().st_mtime >= pt.stat().st_mtime:
+        return destino                      # já convertido (e o .pt não mudou depois: senão converte de novo)
     from ultralytics import YOLO, FastSAM
     if sam:
         # FastSAM: entrada dinâmica (retangular, igual ao PyTorch) e FP32 – o contorno fica igual ao original.
@@ -97,7 +98,7 @@ def _sem_telemetria():
         pass
 
 
-def _carregar(pt: str | Path, imgsz: int, sam: bool):
+def _carregar(pt: str | Path, imgsz: int, sam: bool, task: str = "detect"):
     _sem_telemetria()
     from ultralytics import YOLO, FastSAM
     classe = FastSAM if sam else YOLO
@@ -107,7 +108,7 @@ def _carregar(pt: str | Path, imgsz: int, sam: bool):
         return _cache_modelos[chave]
     if _cfg["backend"] == "openvino":
         pasta = str(exportar_openvino(pt, imgsz, sam))
-        modelo = classe(pasta) if sam else classe(pasta, task="detect")
+        modelo = classe(pasta) if sam else classe(pasta, task=task)
     elif _cfg["backend"] == "tensorrt":
         engine = pt.with_suffix(".engine")
         modelo = classe(str(engine if engine.exists() else pt))
@@ -119,6 +120,11 @@ def _carregar(pt: str | Path, imgsz: int, sam: bool):
 
 def yolo(pt, imgsz=640):
     return _carregar(pt, imgsz, sam=False)
+
+
+def yolo_seg(pt, imgsz=640):
+    """YOLO de segmentação (modelo de FORMA da peça, ia/modelos/forma_v1.pt)."""
+    return _carregar(pt, imgsz, sam=False, task="segment")
 
 
 def fastsam(pt, imgsz=1024):
