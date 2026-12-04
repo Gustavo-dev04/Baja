@@ -44,3 +44,8 @@ Teclas iguais às do PC: `s` gera a peça, `f` tela cheia, `q` sai.
 | `torch` sem CUDA | rode `bash jetson/instalar_jetson.sh` de novo (reinstala o wheel da NVIDIA) |
 | TensorRT falhou ao converter | a demo roda com `bash jetson/demo.sh --backend torch` (mais lenta) |
 | Imagem roxa | normal sem a correção; ela entra sozinha em ~2 s |
+
+## Jetson travou ao abrir a demo depois de um `git pull`?
+Quando um modelo muda, ele precisa ser convertido para TensorRT de novo. Isso agora roda **antes** da demo,
+sozinho (`jetson/preparar_modelos.sh`, chamado pelo `demo.sh`), com a câmera parada e um swap de 4 GB criado na
+1ª vez (pede a senha). Leva alguns minutos: não mexa no Jetson até a demo abrir.

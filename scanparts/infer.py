@@ -107,7 +107,7 @@ def exportar_tensorrt(pt: str | Path, imgsz: int, sam: bool = False) -> Path:
     fp16 = int(trt.__version__.split(".")[0]) < 11 or importlib.util.find_spec("modelopt") is not None
     print(f"  TensorRT {trt.__version__}: engine {'FP16' if fp16 else 'FP32'}")
     m = FastSAM(str(pt)) if sam else YOLO(str(pt))
-    saida = Path(m.export(format="engine", half=fp16, imgsz=imgsz, device=0, workspace=2, simplify=False,
+    saida = Path(m.export(format="engine", half=fp16, imgsz=imgsz, device=0, workspace=1, simplify=False,
                           verbose=False))   # simplify=False: só precisa do pacote onnx (sem onnxruntime/onnxslim)
     saida.replace(destino)
     return destino

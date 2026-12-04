@@ -89,5 +89,5 @@ else
 fi
 
 echo "== 6. Modelos -> TensorRT (1ª vez: alguns minutos por modelo)"
-python -c "from scanparts import infer; infer.preparar_tensorrt()" || aviso "Conversão falhou; a demo ainda roda com --backend torch."
+bash jetson/preparar_modelos.sh || aviso "Conversão falhou; a demo ainda roda com --backend torch."
 ok "Pronto. Rode:  bash jetson/demo.sh"
