@@ -63,8 +63,9 @@ class FonteCSI:
 
 
 # modos do sensor tentados em ordem (o driver de cada JetPack/módulo aceita modos diferentes); None = deixa o driver escolher
-# 1920x1080@30 primeiro: é o modo que o driver do JetPack 7 anuncia, e um modo recusado pode travar o nvargus-daemon
-MODOS_CSI = [(1920, 1080, 30), None, (3280, 2464, 21), (1640, 1232, 30), (1280, 720, 60)]
+# IMX219: 1640x1232 (binning 2x2) e 3280x2464 usam o SENSOR INTEIRO (lente de 120° toda); 1920x1080 e 1280x720 são
+# RECORTES do centro (a peça parece "perto demais"). Binning também tira ruído com pouca luz.
+MODOS_CSI = [(1640, 1232, 30), (3280, 2464, 21), (1920, 1080, 30), None, (1280, 720, 60)]
 
 
 def abrir_csi():
