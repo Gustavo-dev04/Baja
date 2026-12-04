@@ -592,8 +592,13 @@ def folha_pdf(res, caminho: Path, nome_peca="Peça", espessura=None, desenho_n="
                  ([f"{len(reg['grupos'])} diâmetro(s) de furo"] if reg["grupos"] else [])
         if partes:
             notas.append("5. Regularizado: " + "; ".join(partes) + ".")
-    for i, t in enumerate(notas):
-        ax.text(24, 54 - i * 4, t, fontsize=6.5, weight="bold" if i == 0 else "normal")
+    import textwrap
+    linhas_notas = []
+    for i, t in enumerate(notas):            # quebra notas longas para não invadir o quadro de título
+        partes = textwrap.wrap(t, 62) or [t]
+        linhas_notas += [(partes[0], i == 0)] + [("    " + p, False) for p in partes[1:]]
+    for i, (t, negrito) in enumerate(linhas_notas):
+        ax.text(24, 54 - i * 4, t, fontsize=6.5, weight="bold" if negrito else "normal")
 
     # legenda (carimbo)
     bx, by, bw, bh = 117, 10, 170, 32
