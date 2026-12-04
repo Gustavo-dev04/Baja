@@ -2,7 +2,7 @@
 
 ## Jetson recém-formatado
 
-1. Grave o JetPack 6 (ou 5) no cartão/SSD pelo SDK Manager ou imagem de SD da NVIDIA e faça o primeiro boot (usuário, rede).
+1. Grave o JetPack 7.2 (ou 6/5) no cartão/SSD pelo SDK Manager ou imagem de SD da NVIDIA e faça o primeiro boot (usuário, rede).
 2. Ligue a câmera IMX219 no conector CSI 0 **com o Jetson desligado**.
 3. No terminal do Jetson:
 

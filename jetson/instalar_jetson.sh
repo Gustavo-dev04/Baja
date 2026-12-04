@@ -17,9 +17,10 @@ L4T=$(head -1 /etc/nv_tegra_release | sed -E 's/# R([0-9]+).*/\1/')
 PY=$(python3 -c 'import sys; print(f"{sys.version_info[0]}{sys.version_info[1]}")')
 echo "L4T R$L4T, Python $PY"
 case "$L4T" in
+  38|39) JP=7; [ "$PY" = "312" ] || erro "JetPack 7 deveria ter Python 3.12";;
   36) JP=6; [ "$PY" = "310" ] || erro "JetPack 6 deveria ter Python 3.10";;
   35) JP=5; [ "$PY" = "38" ]  || erro "JetPack 5 deveria ter Python 3.8";;
-  *)  erro "JetPack não suportado (L4T R$L4T). Use JetPack 5 ou 6.";;
+  *)  erro "JetPack não suportado (L4T R$L4T). Use JetPack 5, 6 ou 7.";;
 esac
 ok "JetPack $JP"
 
@@ -48,7 +49,14 @@ echo "== 4. venv .venv (com os pacotes do sistema: OpenCV com GStreamer e Tensor
 [ -d .venv ] || python3 -m venv --system-site-packages .venv
 source .venv/bin/activate
 pip install -U pip wheel
-if ! python -c "import torch; assert torch.cuda.is_available()" 2>/dev/null; then
+if [ "$JP" = 7 ]; then
+  # JetPack 7 (CUDA 13): o torch do PyPI não serve; instala o ultralytics e depois troca o torch pelo build CUDA 13
+  pip install ultralytics
+  if ! python -c "import torch; assert torch.cuda.is_available()" 2>/dev/null; then
+    pip install --force-reinstall --no-deps torch torchvision --index-url https://download.pytorch.org/whl/cu130
+    pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130   # dependências que faltarem
+  fi
+elif ! python -c "import torch; assert torch.cuda.is_available()" 2>/dev/null; then
   if [ "$JP" = 6 ]; then
     pip install "$B/torch-2.5.0a0+872d972e41.nv24.08-cp310-cp310-linux_aarch64.whl" \
                 "$B/torchvision-0.20.0a0+afc54f7-cp310-cp310-linux_aarch64.whl"
@@ -59,7 +67,7 @@ fi
 pip install ultralytics ezdxf pillow pyserial matplotlib trimesh shapely mapbox-earcut onnx onnxslim
 # o Ultralytics puxa o opencv-python do pip, que NÃO tem GStreamer e esconde o do JetPack: tira
 pip uninstall -y opencv-python opencv-python-headless opencv-contrib-python 2>/dev/null || true
-pip install "numpy<2"        # os wheels de torch do Jetson foram compilados com numpy 1.x
+[ "$JP" != 7 ] && pip install "numpy<2"   # os wheels de torch do JetPack 5/6 foram compilados com numpy 1.x
 python - <<'EOF'
 import torch, cv2, re
 print("torch", torch.__version__, "CUDA:", torch.cuda.is_available())
