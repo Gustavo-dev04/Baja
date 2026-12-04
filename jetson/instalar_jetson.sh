@@ -67,7 +67,7 @@ fi
 pip install ultralytics ezdxf pillow pyserial matplotlib trimesh shapely mapbox-earcut onnx onnxslim
 # o Ultralytics puxa o opencv-python do pip, que NÃO tem GStreamer e esconde o do JetPack: tira
 pip uninstall -y opencv-python opencv-python-headless opencv-contrib-python 2>/dev/null || true
-[ "$JP" != 7 ] && pip install "numpy<2"   # os wheels de torch do JetPack 5/6 foram compilados com numpy 1.x
+pip install "numpy<2"   # o OpenCV do JetPack (e o torch do JP5/6) foram compilados com numpy 1.x
 python - <<'EOF'
 import torch, cv2, re
 print("torch", torch.__version__, "CUDA:", torch.cuda.is_available())
