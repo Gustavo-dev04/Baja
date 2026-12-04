@@ -88,6 +88,6 @@ else
   aviso "Câmera não abriu. Confira o cabo (contatos azuis para o lado certo), rode 'sudo systemctl restart nvargus-daemon' e tente de novo."
 fi
 
-echo "== 6. Modelos -> TensorRT FP16 (1ª vez: alguns minutos por modelo)"
+echo "== 6. Modelos -> TensorRT (1ª vez: alguns minutos por modelo)"
 python -c "from scanparts import infer; infer.preparar_tensorrt()" || aviso "Conversão falhou; a demo ainda roda com --backend torch."
 ok "Pronto. Rode:  bash jetson/demo.sh"

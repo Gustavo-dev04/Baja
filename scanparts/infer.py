@@ -89,7 +89,7 @@ def exportar_openvino(pt: str | Path, imgsz: int, sam: bool = False) -> Path:
 
 
 def exportar_tensorrt(pt: str | Path, imgsz: int, sam: bool = False) -> Path:
-    """Jetson: .pt -> engine TensorRT FP16 (ia/modelos/<nome>_<imgsz>.engine). Só na 1ª vez (minutos); depois carrega.
+    """Jetson: .pt -> engine TensorRT (FP16; FP32 no TensorRT 11 sem modelopt) em ia/modelos/<nome>_<imgsz>.engine. Só na 1ª vez (minutos); depois carrega.
     O engine é ligado à versão do TensorRT/JetPack: se formatar o Jetson, ele é refeito sozinho."""
     pt = Path(pt)
     destino = pt.with_name(f"{pt.stem}_{imgsz}.engine")
@@ -99,9 +99,15 @@ def exportar_tensorrt(pt: str | Path, imgsz: int, sam: bool = False) -> Path:
     from ultralytics import YOLO, FastSAM
     from ultralytics.utils import checks
     checks.AUTOINSTALL = False      # não deixa o Ultralytics trocar pacotes (numpy 2 quebra o OpenCV do JetPack)
-    print(f"Convertendo {pt.name} para TensorRT FP16 (imgsz {imgsz}). Só na 1ª vez, leva alguns minutos...")
+    print(f"Convertendo {pt.name} para TensorRT (imgsz {imgsz}). Só na 1ª vez, leva alguns minutos...")
+    # TensorRT 11 (JetPack 7) só faz FP16 com o nvidia-modelopt (que puxa numpy 2 e quebra o OpenCV do JetPack):
+    # sem ele, engine FP32 (ainda na GPU, bem mais rápido que o PyTorch)
+    import importlib.util
+    import tensorrt as trt
+    fp16 = int(trt.__version__.split(".")[0]) < 11 or importlib.util.find_spec("modelopt") is not None
+    print(f"  TensorRT {trt.__version__}: engine {'FP16' if fp16 else 'FP32'}")
     m = FastSAM(str(pt)) if sam else YOLO(str(pt))
-    saida = Path(m.export(format="engine", half=True, imgsz=imgsz, device=0, workspace=2, simplify=False,
+    saida = Path(m.export(format="engine", half=fp16, imgsz=imgsz, device=0, workspace=2, simplify=False,
                           verbose=False))   # simplify=False: só precisa do pacote onnx (sem onnxruntime/onnxslim)
     saida.replace(destino)
     return destino
