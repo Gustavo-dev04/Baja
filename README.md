@@ -8,6 +8,8 @@ Gera um **CAD editável** de uma peça a partir de fotos.
 
 Projeto de extensão – FATEC Santo André.
 
+**Jetson recém-formatado → demo ao vivo:** [jetson/LEIAME.md](jetson/LEIAME.md) (instalação automática, IMX219, TensorRT).
+
 **Software (código + testes):** [docs/03-software.md](docs/03-software.md) – foto → medida em mm → DXF + script do Fusion.
 
 **Relatório atual do software:** [docs/relatorio-software.md](docs/relatorio-software.md) · versão ABNT: [Word](docs/relatorio/Relatorio_ScanParts_ABNT.docx) / [PDF](docs/relatorio/Relatorio_ScanParts_ABNT.pdf)

@@ -253,7 +253,10 @@ def main():
     ap = argparse.ArgumentParser(description="ScanParts – demo ao vivo")
     ap.add_argument("--source", default="0", help="0 (webcam), URL do DroidCam, csi (Jetson), video.mp4 ou pasta de imagens")
     ap.add_argument("--fallback", default=str(RAIZ / "demo_imagens"), help="usado se a fonte principal falhar")
-    ap.add_argument("--backend", default="openvino", choices=["openvino", "torch", "tensorrt"])
+    ap.add_argument("--backend", default="auto", choices=["auto", "openvino", "torch", "tensorrt"],
+                    help="auto: tensorrt no Jetson, openvino no PC")
+    ap.add_argument("--csi-saida", default="1640x1232",
+                    help="Jetson: tamanho que o hardware entrega da IMX219 (o sensor captura em 3280x2464)")
     ap.add_argument("--device", default="AUTO", choices=["GPU", "CPU", "AUTO"])
     ap.add_argument("--imgsz", type=int, default=640, help="entrada do modelo ao vivo (não muda a captura)")
     ap.add_argument("--conf", type=float, default=0.35, help="confiança para gerar a peça (igual ao comando desenhar)")
@@ -273,6 +276,9 @@ def main():
                     help="roda SEG segundos sem janela, registrando FPS e memória (teste dos 10 minutos)")
     args = ap.parse_args()
 
+    if args.backend == "auto":
+        args.backend = "tensorrt" if Path("/etc/nv_tegra_release").exists() else "openvino"
+    camera.CSI_SAIDA = tuple(int(v) for v in args.csi_saida.lower().split("x"))
     infer.configurar(args.backend, args.device)
     print(f"Backend: {args.backend} | device: {args.device}")
     t0 = time.time()

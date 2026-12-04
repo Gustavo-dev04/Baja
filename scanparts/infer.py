@@ -5,7 +5,7 @@
     m = infer.yolo("ia/modelos/furos_v1.pt", imgsz=640)      # exporta para OpenVINO na 1ª vez, depois só carrega
 
 Os pesos .pt não mudam: o OpenVINO usa uma cópia convertida (FP16) salva em ia/modelos/<nome>_<imgsz>_openvino_model/.
-No Jetson continua tudo como antes (backend torch, ou .engine do TensorRT se alguém exportar lá).
+No Jetson: backend tensorrt (engine FP16 gerado sozinho na 1ª vez, ia/modelos/<nome>_<imgsz>.engine) ou torch.
 """
 from __future__ import annotations
 
@@ -88,6 +88,34 @@ def exportar_openvino(pt: str | Path, imgsz: int, sam: bool = False) -> Path:
     return destino
 
 
+def exportar_tensorrt(pt: str | Path, imgsz: int, sam: bool = False) -> Path:
+    """Jetson: .pt -> engine TensorRT FP16 (ia/modelos/<nome>_<imgsz>.engine). Só na 1ª vez (minutos); depois carrega.
+    O engine é ligado à versão do TensorRT/JetPack: se formatar o Jetson, ele é refeito sozinho."""
+    pt = Path(pt)
+    destino = pt.with_name(f"{pt.stem}_{imgsz}.engine")
+    if destino.exists() and destino.stat().st_mtime >= pt.stat().st_mtime:
+        return destino
+    _sem_telemetria()
+    from ultralytics import YOLO, FastSAM
+    print(f"Convertendo {pt.name} para TensorRT FP16 (imgsz {imgsz}). Só na 1ª vez, leva alguns minutos...")
+    m = FastSAM(str(pt)) if sam else YOLO(str(pt))
+    saida = Path(m.export(format="engine", half=True, imgsz=imgsz, device=0, workspace=2, verbose=False))
+    saida.replace(destino)
+    return destino
+
+
+def preparar_tensorrt():
+    """Converte todos os modelos da demo (chamado pelo jetson/instalar_jetson.sh)."""
+    modelos = RAIZ / "ia" / "modelos"
+    feitos = [exportar_tensorrt(modelos / "furos_v1.pt", 640), exportar_tensorrt(modelos / "furos_v1.pt", 1280)]
+    if (modelos / "forma_v1.pt").exists():
+        feitos.append(exportar_tensorrt(modelos / "forma_v1.pt", 640))
+    if (modelos / "FastSAM-s.pt").exists():
+        feitos.append(exportar_tensorrt(modelos / "FastSAM-s.pt", 1024, sam=True))
+    for f in feitos:
+        print("ok:", f.name)
+
+
 def _sem_telemetria():
     """Demo offline: não tenta mandar estatísticas de uso do Ultralytics pela rede."""
     try:
@@ -110,8 +138,8 @@ def _carregar(pt: str | Path, imgsz: int, sam: bool, task: str = "detect"):
         pasta = str(exportar_openvino(pt, imgsz, sam))
         modelo = classe(pasta) if sam else classe(pasta, task=task)
     elif _cfg["backend"] == "tensorrt":
-        engine = pt.with_suffix(".engine")
-        modelo = classe(str(engine if engine.exists() else pt))
+        engine = exportar_tensorrt(pt, imgsz, sam)
+        modelo = classe(str(engine)) if sam else classe(str(engine), task=task)
     else:
         modelo = classe(str(pt))
     _cache_modelos[chave] = modelo
@@ -136,6 +164,8 @@ def kwargs_predict(imgsz: int) -> dict:
     dev = get_device()
     if _cfg["backend"] == "openvino" and dev is not None:
         kw["device"] = dev
+    elif _cfg["backend"] == "tensorrt":
+        kw["device"] = 0                    # GPU do Jetson
     return kw
 
 

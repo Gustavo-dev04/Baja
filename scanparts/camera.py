@@ -42,13 +42,35 @@ class FonteImagens:
         pass
 
 
+CSI_SAIDA = (1640, 1232)      # demo --csi-saida muda
+
+
+class FonteCSI:
+    """VideoCapture da IMX219 + correção de cor (tom roxo do módulo grande-angular) em cada quadro."""
+
+    def __init__(self, cap, cor):
+        self.cap, self.cor = cap, cor
+
+    def isOpened(self):
+        return self.cap.isOpened()
+
+    def read(self):
+        ok, img = self.cap.read()
+        return (ok, self.cor(img)) if ok and img is not None else (ok, img)
+
+    def release(self):
+        self.cap.release()
+
+
 def abrir(source: str, largura=1280, altura=720):
     """Abre a fonte e devolve (objeto com read()/release(), descrição). Lança RuntimeError se não abrir."""
     s = str(source)
     if s.lower() == "csi":
-        from .captura import pipeline_gstreamer
-        cap = cv2.VideoCapture(pipeline_gstreamer(largura=3280, altura=2464), cv2.CAP_GSTREAMER)
-        desc = "IMX219 (CSI)"
+        # sensor em 3280×2464 (captura não muda); o hardware reduz para 1640×1232 antes da CPU (vídeo fluido)
+        from .captura import CorAoVivo, pipeline_gstreamer
+        cap = FonteCSI(cv2.VideoCapture(pipeline_gstreamer(largura=3280, altura=2464, saida=CSI_SAIDA),
+                                        cv2.CAP_GSTREAMER), CorAoVivo())
+        desc = f"IMX219 (CSI) {CSI_SAIDA[0]}x{CSI_SAIDA[1]}"
     elif s.isdigit():
         idx = int(s)
         if platform.system() == "Windows":
