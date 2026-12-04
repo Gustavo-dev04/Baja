@@ -1,0 +1,69 @@
+SCANPARTS - COMANDOS DO JETSON (dia da apresentação)
+=====================================================
+
+1) ENTRAR NA PASTA DO PROJETO
+   (se não souber o nome da pasta, este comando mostra onde está o demo.py)
+
+   find ~ -maxdepth 3 -name demo.py
+
+   cd ~/NOME_DA_PASTA          <- troque pelo que apareceu acima
+
+
+2) ATUALIZAR (só se tiver internet; se não tiver, pule)
+
+   git pull origin pc-demo
+
+
+3) MODO DESEMPENHO MÁXIMO (rodar 1x depois de ligar o Jetson)
+
+   bash jetson/turbo.sh
+
+
+4) ABRIR A DEMO
+
+   Sem escala (desenho em "unidades"):
+   bash jetson/demo.sh
+
+   EM MILÍMETROS (recomendado): meça a peça com o paquímetro
+   (largura = maior medida da peça; espessura = grossura da chapa)
+   bash jetson/demo.sh --largura-mm 100 --espessura 3
+                                   ^^^              ^
+                          troque pelos valores medidos
+
+   Obs.: se tiver acabado de dar git pull com modelo novo, na 1ª vez ele
+   converte os modelos antes de abrir (alguns minutos). NÃO mexa no Jetson
+   até a janela da câmera abrir.
+
+
+5) TECLAS NA DEMO
+
+   s  = gerar a peça (desenho técnico PDF + DXF + STL 3D)
+   f  = tela cheia liga/desliga
+   q  = sair
+
+   Os arquivos gerados ficam na pasta  capturas/  (uma subpasta por peça).
+
+
+6) DICAS PARA O DESENHO SAIR BOM
+
+   - Peça inteira na imagem, com folga de fundo em volta (não encostar na borda).
+   - Fundo branco/claro, sem a mão no quadro.
+   - Espere o contorno verde ficar parado (1-2 s) antes de apertar  s.
+   - Furos devem aparecer como círculos amarelos (16 na peça da cruz).
+
+
+7) SE A CÂMERA NÃO ABRIR / TELA PRETA
+
+   sudo systemctl restart nvargus-daemon
+   bash jetson/testar_camera.sh
+
+   Depois abra a demo de novo (passo 4).
+   Se ainda não abrir: desligue o Jetson, confira o cabo da câmera
+   (contatos azuis no lado certo) e ligue de novo.
+
+
+8) SE O JETSON TRAVAR AO ABRIR
+
+   Reinicie e rode a conversão sozinha antes da demo:
+   bash jetson/preparar_modelos.sh
+   bash jetson/demo.sh --largura-mm 100 --espessura 3
