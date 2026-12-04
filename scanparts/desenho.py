@@ -16,7 +16,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .geometria import amostrar_entidades, segmentar_contorno
+from .geometria import ajustar_retas_arcos, amostrar_entidades, desvio_maximo, segmentar_contorno
 from .medicao import alinhar
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -195,8 +195,9 @@ def _mascara_fundo(img, centros, caixas):
     return cheia
 
 
-def _mascara_ia(img, centros, conf=0.4):
-    """Máscara do modelo de forma treinado (YOLO11n-seg, classe 'peca'): a que contém mais furos. None se não achar."""
+def _mascara_ia(img, centros, conf=0.82):
+    """Máscara do modelo de forma treinado (YOLO11n-seg, classe 'peca'): a que contém mais furos. None se não achar.
+    conf alta: o modelo só conhece a peça do projeto (~0,9 nela); outra peça (~0,6-0,8) cai nos métodos gerais."""
     if not (USAR_FORMA and MODELO_FORMA.exists()):
         return None
     from . import infer
@@ -234,9 +235,9 @@ def _mascara_peca(img, modelo_sam, centros, caixas=()):
     except Exception:
         cheia = None
     if cheia is not None:
-        contorno, cheia2 = _acabar_mascara(img, cheia, caixas, sombra=False)   # o modelo já aprendeu a deixar a sombra
-        if not toca_borda(contorno, img.shape):
-            return contorno, cheia2
+        # o modelo já aprendeu a deixar a sombra de fora. Encostando na borda, a peça está cortada de verdade:
+        # devolve assim mesmo (quem chama avisa "afaste a câmera"); os outros métodos só piorariam.
+        return _acabar_mascara(img, cheia, caixas, sombra=False)
     cheia = _mascara_fundo(img, centros, caixas)
     if cheia is not None:
         contorno, cheia2 = _acabar_mascara(img, cheia, caixas)
@@ -399,6 +400,35 @@ def _fundir_quadros(quadros, modelo_furos, modelo_sam, conf, n_sam=3):
     return ref, caixas, confs, contorno, cheia, info
 
 
+def _cheia(contorno_px, shape):
+    m = np.zeros(shape[:2], np.uint8)
+    cv2.drawContours(m, [contorno_px.astype(np.int32).reshape(-1, 1, 2)], -1, 255, -1)
+    return m
+
+
+def _metal_em_volta(cheia, caixa, fator=1.3):
+    """Fração de um anel (fator × raio) em volta do furo que cai dentro da peça."""
+    x0, y0, x1, y1 = caixa
+    r, x, y = 0.25 * ((x1 - x0) + (y1 - y0)), (x0 + x1) / 2, (y0 + y1) / 2
+    t = np.linspace(0, 2 * np.pi, 48, endpoint=False)
+    H, W = cheia.shape[:2]
+    px = np.clip((x + fator * r * np.cos(t)).astype(int), 0, W - 1)
+    py = np.clip((y + fator * r * np.sin(t)).astype(int), 0, H - 1)
+    return float((cheia[py, px] > 0).mean())
+
+
+def _entidades(P):
+    """Contorno (unidades do desenho) -> entidades CAD. Peça usinada com retas e arredondamentos: segmentar_contorno.
+    Peça com arcos grandes/livres (ou se aquele desviar muito): retas + arcos de qualquer raio."""
+    ents, info = segmentar_contorno(P, passo=0.4, raio_reta=200, min_reta=4.0, tol_arco=0.6, desvio_aceito=1.5)
+    if info.get("tipo") == "retas_arcos" and not info.get("polilinhas") and info.get("desvio_max_mm", 9) <= 0.8:
+        return ents, info
+    ents2, info2 = ajustar_retas_arcos(P)
+    if not info2["polilinhas"]:
+        return ents2, info2
+    return ents, info
+
+
 def _centros(caixas):
     caixas = np.asarray(caixas, float).reshape(-1, 4)
     return np.c_[(caixas[:, 0] + caixas[:, 2]) / 2, (caixas[:, 1] + caixas[:, 3]) / 2]
@@ -425,9 +455,10 @@ def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, l
         confs = np.r_[confs, np.zeros(len(extras))]
         centros = np.c_[(caixas[:, 0] + caixas[:, 2]) / 2, (caixas[:, 1] + caixas[:, 3]) / 2]
 
-    # só furos dentro da peça
-    poly = contorno_px.astype(np.float32).reshape(-1, 1, 2)
-    manter = [i for i, (x, y) in enumerate(centros) if cv2.pointPolygonTest(poly, (float(x), float(y)), False) >= 0]
+    # só furos de verdade dentro da peça: em volta de um furo tem metal (anel em 1,3×raio quase todo dentro).
+    # Caixa na borda (canto escuro, parede lateral, sombra) fica metade fora e sai.
+    dentro_px = _cheia(contorno_px, img.shape)
+    manter = [i for i, cx in enumerate(caixas) if _metal_em_volta(dentro_px, cx) >= 0.75]
     caixas, confs, centros = caixas[manter], confs[manter], centros[manter]
 
     # regularização: simetria + diâmetros agrupados (o desenho fica homogêneo; a foto tem perspectiva e ruído)
@@ -448,7 +479,7 @@ def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, l
     tamanho_px = max(rw, rh)                     # maior dimensão da peça na orientação dela (não na da foto)
     escala = (largura_mm if largura_mm else 100.0) / tamanho_px
     P = np.c_[contorno_desenho[:, 0], -contorno_desenho[:, 1]] * escala
-    ents, info = segmentar_contorno(P, passo=0.4, raio_reta=200, min_reta=4.0, tol_arco=0.6, desvio_aceito=1.5)
+    ents, info = _entidades(P)
     for e in ents:   # contorno de foto vira polilinha: fecha (último ponto = primeiro) para o CAD achar o perfil
         if e.tipo == "polilinha" and len(ents) == 1 and math.dist(e.pontos[0], e.pontos[-1]) > 1e-6:
             e.pontos.append(e.pontos[0])
@@ -463,7 +494,7 @@ def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, l
     if fusao is not None:
         res["fusao"] = fusao
     if reg is not None:
-        res["regularizacao"] = {k: reg[k] for k in ("simetria", "giro", "notas", "grupos")}
+        res["regularizacao"] = {k: reg[k] for k in ("simetria", "giro", "notas", "grupos", "perspectiva")}
     # regularizado: o referencial já está nos eixos de simetria, só translada; senão, alinha pela maior aresta reta
     res = alinhar(res, angulo=0.0 if reg is not None and reg["simetria"] != "sem simetria" else None)
     for k, f in enumerate(res["furos"], 1):
@@ -556,7 +587,8 @@ def folha_pdf(res, caminho: Path, nome_peca="Peça", espessura=None, desenho_n="
              "4. Conferir medidas críticas com paquímetro."]
     reg = res.get("regularizacao")
     if reg:
-        partes = ([reg["simetria"]] if reg["simetria"] != "sem simetria" else []) + \
+        partes = (["perspectiva corrigida pelos furos"] if reg.get("perspectiva") else []) + \
+                 ([reg["simetria"]] if reg["simetria"] != "sem simetria" else []) + \
                  ([f"{len(reg['grupos'])} diâmetro(s) de furo"] if reg["grupos"] else [])
         if partes:
             notas.append("5. Regularizado: " + "; ".join(partes) + ".")

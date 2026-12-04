@@ -166,6 +166,7 @@ def regularizar(cheia, centros, diams):
 
     A, M = _canvas(cheia, c, melhor, S)
     P = nos_eixos(M)
+    A, P, perspectiva = _retificar(A, P, S, tol, casamento)
 
     def par(pontos, op):
         d = casamento(pontos, op)
@@ -186,18 +187,7 @@ def regularizar(cheia, centros, diams):
 
     # 2) média entre as partes iguais
     if len(G) > 1:
-        soma = np.zeros(A.shape, np.float32)
-        for g in G:
-            op = next((k for k, v in OPS.items() if (v == g).all()), None)
-            if op is None:   # elemento composto: aplica como composição de giro90/espelhos via matriz
-                B = cv2.warpAffine(A.astype(np.uint8), np.c_[g.astype(float), (S - 1) / 2 * (1 - g.sum(axis=1))], (S, S),
-                                   flags=cv2.INTER_NEAREST)
-                soma += B > 0
-            elif (g == np.eye(2)).all():
-                soma += A
-            else:
-                soma += _aplicar(A, op)
-        A = soma / len(G) >= 0.5
+        A = _media_forma(A, G, S, geradores, notas)
         novosP, novosD = P.copy(), diams.copy()
         for i, p in enumerate(P):
             est, ds = [], []
@@ -224,4 +214,71 @@ def regularizar(cheia, centros, diams):
         return None
     contorno = max(cs, key=cv2.contourArea).reshape(-1, 2).astype(float)
     return {"contorno": contorno, "centros": P + (S - 1) / 2, "diams": diams, "giro": float(melhor),
-            "simetria": descricao, "notas": notas, "grupos": grupos, "cheia": u}
+            "simetria": descricao, "notas": notas, "grupos": grupos, "cheia": u, "perspectiva": perspectiva}
+
+
+def _sdf(B):
+    """Distância com sinal até a borda (+ dentro, - fora)."""
+    u = B.astype(np.uint8)
+    return cv2.distanceTransform(u, cv2.DIST_L2, 5) - cv2.distanceTransform(1 - u, cv2.DIST_L2, 5)
+
+
+def _media_forma(A, G, S, geradores, notas):
+    """Forma média entre as cópias simétricas: MEDIANA da distância à borda (contorno liso; um defeito numa cópia
+    só, ou bem em cima de um eixo, some). Se a FORMA também tem giro de 90° (ex.: quadrado com 4 arcos iguais) tão
+    bom quanto os espelhos aceitos, usa as 8 cópias na forma (os furos continuam com a simetria deles)."""
+    Gf = G
+    ious = [notas[g][0] for g in geradores if g in notas]
+    if "giro90" not in geradores and len(G) == 4 and ious and notas["giro90"][0] >= 0.97 * min(ious):
+        Gf = _grupo(list(geradores) + ["giro90"])
+    c = (S - 1) / 2
+    copias = []
+    for g in Gf:
+        M = np.c_[g.astype(float), c * (1 - g.sum(axis=1))]
+        B = cv2.warpAffine(A.astype(np.uint8), M, (S, S), flags=cv2.INTER_NEAREST) > 0
+        copias.append(_sdf(B))
+    return np.median(np.stack(copias), axis=0) > 0
+
+
+def _retificar(A, P, S, tol, casamento, folga=2.5, frac_min=0.8):
+    """Corrige a perspectiva (celular inclinado) pelos furos: se o padrão de furos é QUASE simétrico (tolerância folgada),
+    ajusta a homografia que o deixa simétrico e aplica a mesma correção na forma. Precisa de 6+ furos.
+    Devolve (A, P, corrigiu?)."""
+    if len(P) < 6:
+        return A, P, False
+    tol_f = folga * tol
+    ops = [op for op in ("espelho_v", "espelho_h", "giro180") if (casamento(P, op) <= tol_f).mean() >= frac_min]
+    if not ops:
+        return A, P, False
+    G = _grupo(ops)
+    P0, Q = P.astype(np.float64), P.astype(np.float64)
+    H = np.eye(3)
+    for _ in range(6):
+        T, ok = np.zeros_like(Q), np.zeros(len(Q), bool)
+        for i, p in enumerate(Q):
+            est = []
+            for g in G:
+                d = np.linalg.norm(Q - g @ p, axis=1)
+                j = int(d.argmin())
+                if d[j] <= tol_f:
+                    est.append(np.linalg.inv(g) @ Q[j])
+            if len(est) == len(G):
+                T[i], ok[i] = np.mean(est, axis=0), True
+        if ok.sum() < 6:
+            return A, P, False
+        H, _ = cv2.findHomography(P0[ok], T[ok], 0)
+        if H is None:
+            return A, P, False
+        Q = cv2.perspectiveTransform(P0.reshape(-1, 1, 2), H).reshape(-1, 2)
+    # segurança: correção pequena (celular um pouco inclinado), não uma deformação absurda
+    J = H[:2, :2] / H[2, 2]
+    sv = np.linalg.svd(J, compute_uv=False)
+    if sv.max() / sv.min() > 1.35 or np.abs(H[2, :2] / H[2, 2]).max() * S > 0.5:
+        return A, P, False
+    c = (S - 1) / 2
+    Tr = np.array([[1, 0, c], [0, 1, c], [0, 0, 1.0]])
+    Hc = Tr @ H @ np.linalg.inv(Tr)
+    A2 = cv2.warpPerspective(A.astype(np.uint8) * 255, Hc, (S, S), flags=cv2.INTER_LINEAR) > 127
+    if not 0.75 <= A2.sum() / max(1, A.sum()) <= 1.33:
+        return A, P, False
+    return A2, Q, True

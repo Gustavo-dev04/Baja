@@ -408,3 +408,142 @@ def angulo_alinhamento(ents, pontos: np.ndarray) -> float:
         a = math.radians(a_graus + (90 if h > w else 0))
     a = -a
     return (a + math.pi / 2) % math.pi - math.pi / 2          # a reta não tem sentido: giro equivalente em ±90°
+
+
+# ---------------------------------------------------------------- retas + arcos livres (contorno de foto)
+def _ajuste_trecho(Q: np.ndarray):
+    """Melhor reta e melhor arco que passam EXATAMENTE pelas pontas do trecho Q (o perfil fecha sem folga).
+    Retorna ((rms, max) da reta, (rms, max, centro, raio) do arco ou None)."""
+    A, B = Q[0], Q[-1]
+    AB = B - A
+    L = float(np.linalg.norm(AB)) + 1e-12
+    u = AB / L
+    n = np.array([-u[1], u[0]])
+    d_reta = np.abs((Q - A) @ n)
+    reta = (float(np.sqrt(np.mean(d_reta ** 2))), float(d_reta.max()))
+    if len(Q) < 5:
+        return reta, None
+    m = (A + B) / 2
+    cx, cy, _, _ = ajustar_circulo(Q)
+    t0 = float(np.dot(np.array([cx, cy]) - m, n))
+
+    def custo(t):
+        C = m + t * n
+        R = math.hypot(*(A - C))
+        d = np.abs(np.hypot(*(Q - C).T) - R)
+        return float(np.sqrt(np.mean(d ** 2))), float(d.max()), C, R
+    ts = t0 + np.linspace(-1, 1, 41) * max(abs(t0), L)
+    t = min(ts, key=lambda x: custo(x)[0])
+    passo = (ts[1] - ts[0])
+    for _ in range(25):
+        passo /= 2
+        t = min((t - passo, t, t + passo), key=lambda x: custo(x)[0])
+    return reta, custo(t)
+
+
+def ajustar_retas_arcos(pts: np.ndarray, tol_rms: float = 0.3, tol_max: float = 1.0, passo: float = 0.5,
+                        raio_max: float = 400.0):
+    """Contorno fechado de FOTO (ruidoso) -> retas e arcos de qualquer raio (não precisam ser tangentes).
+    Divide recursivamente onde a reta mais desvia, junta trechos vizinhos que cabem numa entidade só e
+    ajusta os pontos de quebra. Retorna (entidades, info)."""
+    P = reamostrar_fechado(pts, passo)
+    if area_poligono(P) < 0:
+        P = P[::-1]
+    P = _suavizar_fechado(P, sigma_pts=max(1.0, 0.6 / passo))
+    n = len(P)
+
+    def trecho(a, b):
+        return P[(a + np.arange((b - a) % n + 1)) % n]
+
+    cache = {}
+
+    def melhor(a, b):
+        """('linha'|'arco', rms, max, C, R) do trecho a->b, ou None se nada cabe na tolerância."""
+        k = (a % n, b % n)
+        if k not in cache:
+            Q = trecho(a, b)
+            reta, arco = _ajuste_trecho(Q)
+            r = None
+            if reta[0] <= tol_rms and reta[1] <= tol_max:
+                r = ("linha", reta[0], reta[1], None, None)
+            if arco is not None and arco[0] <= tol_rms and arco[1] <= tol_max and arco[3] <= raio_max:
+                # o arco só ganha da reta se for bem melhor (curva de verdade, não ruído)
+                if r is None or arco[0] < 0.5 * reta[0]:
+                    r = ("arco",) + arco
+            cache[k] = r
+        return cache[k]
+
+    def dividir(a, b, out):
+        L = (b - a) % n
+        if L <= 4 or melhor(a, b) is not None:
+            out.append(a)
+            return
+        Q = trecho(a, b)
+        u = Q[-1] - Q[0]
+        u = u / (np.linalg.norm(u) + 1e-12)
+        d = np.abs((Q - Q[0]) @ np.array([-u[1], u[0]]))
+        i = int(np.argmax(d[2:-2])) + 2
+        if d[i] < 1e-9:
+            i = L // 2
+        dividir(a, (a + i) % n, out)
+        dividir((a + i) % n, b, out)
+
+    # começa no ponto de maior curvatura (provável canto) e no mais longe dele
+    k = max(3, int(2.0 / passo))
+    dirs = np.roll(P, -k, 0) - np.roll(P, k, 0)
+    th = np.arctan2(dirs[:, 1], dirs[:, 0])
+    giro = np.abs(np.angle(np.exp(1j * (np.roll(th, -k) - np.roll(th, k)))))
+    i0 = int(np.argmax(giro))
+    i1 = int(np.argmax(np.hypot(*(P - P[i0]).T)))
+    quebras = []
+    dividir(i0, i1, quebras)
+    dividir(i1, i0, quebras)
+    quebras = sorted(set(q % n for q in quebras), key=lambda q: (q - i0) % n)
+
+    # junta vizinhos enquanto couber numa entidade só (a junção de menor desvio primeiro)
+    while len(quebras) > 2:
+        cands = []
+        for j in range(len(quebras)):
+            a, b = quebras[j - 1], quebras[(j + 1) % len(quebras)]
+            r = melhor(a, b)
+            if r is not None:
+                cands.append((r[1], j))
+        if not cands:
+            break
+        del quebras[min(cands)[1]]
+
+    # ajusta cada ponto de quebra (± ~3 un.) para o menor desvio dos dois trechos vizinhos
+    def custo_par(a, b, c):
+        r1, r2 = melhor(a, b), melhor(b, c)
+        if r1 is None or r2 is None:
+            return 1e9
+        return r1[1] * ((b - a) % n) + r2[1] * ((c - b) % n)
+    for _ in range(2):
+        for j in range(len(quebras)):
+            a, b, c = quebras[j - 1], quebras[j], quebras[(j + 1) % len(quebras)]
+            opcoes = [(b + s) % n for s in range(-int(3 / passo), int(3 / passo) + 1)
+                      if 2 < (b + s - a) % n < (c - a) % n - 2]
+            if opcoes:
+                quebras[j] = min(opcoes, key=lambda x: custo_par(a, x, c))
+
+    ents, devs = [], []
+    for j in range(len(quebras)):
+        a, b = quebras[j], quebras[(j + 1) % len(quebras)]
+        r = melhor(a, b)
+        A, B = tuple(map(float, P[a])), tuple(map(float, P[b]))
+        if r is None:                                     # não cabe (raro): polilinha fiel
+            ents.append(Polilinha([tuple(map(float, p)) for p in trecho(a, b)[::2]] + [B]))
+            continue
+        devs.append(r[2])
+        if r[0] == "linha":
+            ents.append(Linha(A, B))
+        else:
+            C, R = r[3], r[4]
+            Qm = trecho(a, b)[((b - a) % n) // 2]
+            v = Qm - C
+            M = C + R * v / (np.linalg.norm(v) + 1e-12)
+            ents.append(Arco(tuple(map(float, C)), float(R), A, B, tuple(map(float, M))))
+    info = {"tipo": "retas_arcos", "retas": sum(e.tipo == "linha" for e in ents),
+            "arcos": sum(e.tipo == "arco" for e in ents), "polilinhas": sum(e.tipo == "polilinha" for e in ents),
+            "desvio_max_mm": round(max(devs), 3) if devs else None}
+    return ents, info

@@ -91,7 +91,7 @@ python demo.py --source 0 --backend openvino --device AUTO
 - `demo_imagens`: pasta de fotos.
 - `csi`: a IMX219 no Jetson.
 
-**Dicas de foto:** peça **inteira** no quadro, com sobra de fundo em volta. Se encostar na borda, a tela mostra *"peca cortada - afaste a camera"* e o desenho não é gerado. Fundo liso e claro (folha sulfite) dá a melhor forma. Brilhos, riscos e caixas "vazias" (sem contraste) são descartados como falso furo. A **sombra** e a parede lateral escura coladas na peça são tiradas da forma automaticamente. Mesmo assim, luz **de cima** (luminária ou lanterna do celular na vertical) dá a forma mais limpa.
+**Dicas de foto:** peça **inteira** no quadro, com sobra de fundo em volta. Se encostar na borda, a tela mostra *"peca cortada - afaste a camera"* e o desenho não é gerado. Fundo liso e claro (folha sulfite) dá a melhor forma. Brilhos, riscos, caixas "vazias" (sem contraste) e caixas na borda da peça (canto escuro, parede lateral: sem metal em volta) são descartados como falso furo. A **sombra** e a parede lateral escura coladas na peça são tiradas da forma automaticamente. Mesmo assim, luz **de cima** (luminária ou lanterna do celular na vertical) dá a forma mais limpa.
 
 **Estabilidade (padrão):**
 - **Forma (modelo treinado):** `ia/modelos/forma_v1.pt` é um YOLO11n-seg (classe `peca`) treinado com as fotos da peça tiradas pelo `coletar.py`, já sem a sombra. É a 1ª opção ao vivo e na tecla `s`, com OpenVINO (~60 ms no CPU). Se ele deixar furos de fora ou não achar a peça, entram os métodos abaixo. `--sem-forma-ia` desliga.
@@ -100,8 +100,10 @@ python demo.py --source 0 --backend openvino --device AUTO
 - **Duplicatas:** caixa com mais da metade dentro de outra é descartada.
 
 **Desenho regularizado (padrão):** a foto tem perspectiva e sombra, então os furos de mesmo tamanho saem com diâmetros diferentes e a forma sai torta. Na tecla `s`, o programa:
+- **corrige a perspectiva** (celular inclinado) pelos furos: se o padrão de furos é quase simétrico, acha a homografia que o deixa simétrico e aplica na forma também;
 - detecta a **simetria** da peça (1 ou 2 eixos, giro de 180° ou 90°) pelos furos **e** pela forma;
-- se ela existir, tira a média entre as partes iguais (forma e furos simétricos);
+- se ela existir, tira a média entre as partes iguais (mediana da distância à borda: contorno liso, defeito de uma cópia some). Se a forma também tem giro de 90° (quadrado com 4 arcos iguais), a forma usa as 8 cópias;
+- o contorno vira **retas e arcos de qualquer raio** (perfil fechado no DXF/Fusion), não mais polilinha;
 - **agrupa os diâmetros** parecidos (ex.: 10× Ø9,3 e 6× Ø6,7).
 
 A nota 5 do desenho diz o que foi aplicado. Peça sem simetria só tem os diâmetros agrupados, e só quando os grupos são claros. Para o desenho fiel à foto, use `--sem-regularizar`.
