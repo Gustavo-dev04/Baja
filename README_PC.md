@@ -108,7 +108,7 @@ python demo.py --source 0 --backend openvino --device AUTO
 
 A nota 5 do desenho diz o que foi aplicado. Peça sem simetria só tem os diâmetros agrupados, e só quando os grupos são claros. Para o desenho fiel à foto, use `--sem-regularizar`.
 
-**Retreinar a forma com mais fotos:** `python coletar.py --source <câmera>` salva fotos limpas em `dados_forma/` (ESPAÇO = foto, `a` = automático). Gire e mude a peça de lugar, com e sem luz extra, sem a mão no quadro. Os rótulos (contorno da peça) e o treino foram feitos fora do repositório; o peso final fica em `ia/modelos/forma_v1.pt`.
+**Retreinar a forma com mais fotos:** `python coletar.py --source <câmera>` salva fotos limpas em `dados_forma/` (ESPAÇO = foto, `a` = automático). Gire e mude a peça de lugar, com e sem luz extra, sem a mão no quadro. Os rótulos (contorno da peça) e o treino foram feitos fora do repositório; o peso final fica em `ia/modelos/forma_v1.pt`. Versão atual: celular + fotos "disfarçadas" de câmera do Jetson (cor, desfoque, ruído, vinheta) + fotos reais da IMX219 com rótulo automático conferido. Nas fotos do Jetson que ficaram fora do treino: 16/16 furos em 50 de 54 (antes 30) e o desenho sai igual entre fotos (IoU 0,95; antes 0,90).
 
 **Fallback:** se a webcam falhar, a demo **cai sozinha** para `demo_imagens/` (fotos reais da peça) e avisa no terminal.
 
