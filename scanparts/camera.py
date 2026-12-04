@@ -63,7 +63,8 @@ class FonteCSI:
 
 
 # modos do sensor tentados em ordem (o driver de cada JetPack/módulo aceita modos diferentes); None = deixa o driver escolher
-MODOS_CSI = [(3280, 2464, 21), (1920, 1080, 30), (1640, 1232, 30), (1280, 720, 60), None]
+# 1920x1080@30 primeiro: é o modo que o driver do JetPack 7 anuncia, e um modo recusado pode travar o nvargus-daemon
+MODOS_CSI = [(1920, 1080, 30), None, (3280, 2464, 21), (1640, 1232, 30), (1280, 720, 60)]
 
 
 def abrir_csi():
@@ -73,12 +74,12 @@ def abrir_csi():
     for modo in MODOS_CSI:
         if modo:
             w, h, fps = modo
-            saida = CSI_SAIDA if w * h > CSI_SAIDA[0] * CSI_SAIDA[1] else None
+            # só reduz no hardware o modo cheio 4:3 (o tamanho de saída tem a mesma proporção; 1080p vai direto)
+            saida = CSI_SAIDA if w > 2000 and abs(w / h - CSI_SAIDA[0] / CSI_SAIDA[1]) < 0.02 else None
             pipe = pipeline_gstreamer(largura=w, altura=h, fps=fps, saida=saida)
         else:
-            saida = CSI_SAIDA
-            pipe = (f"nvarguscamerasrc sensor-id=0 ! nvvidconv ! video/x-raw, width={saida[0]}, height={saida[1]}, "
-                    f"format=BGRx ! videoconvert ! video/x-raw, format=BGR ! appsink drop=1 max-buffers=1 sync=false")
+            pipe = ("nvarguscamerasrc ! nvvidconv ! video/x-raw, format=BGRx ! videoconvert ! "
+                    "video/x-raw, format=BGR ! appsink drop=1 max-buffers=1 sync=false")
         cap = cv2.VideoCapture(pipe, cv2.CAP_GSTREAMER)
         img, t0 = None, time.time()
         while cap.isOpened() and time.time() - t0 < 3.0:
@@ -92,7 +93,7 @@ def abrir_csi():
             return FonteCSI(cap, CorAoVivo()), f"IMX219 (CSI) {img.shape[1]}x{img.shape[0]}"
         cap.release()
         tentativas.append(str(modo or "padrão"))
-        time.sleep(0.5)                     # o nvargus-daemon precisa de um tempo entre aberturas
+        time.sleep(1.5)                     # o nvargus-daemon precisa de um tempo entre aberturas
     raise RuntimeError("A câmera CSI não entregou imagem nos modos " + ", ".join(tentativas) +
                        ". Rode: sudo systemctl restart nvargus-daemon  e confira o cabo.")
 
