@@ -8,7 +8,7 @@
 Na tela, ao vivo:
   * FUROS: a nossa IA (YOLO11n) + rastreamento entre quadros (o furo só aparece depois de confirmado
     em alguns quadros e só some depois de sumir por vários: a contagem fica estável);
-  * FORMA: o contorno da peça (FastSAM), recalculado em segundo plano a cada ~1 s.
+  * FORMA: o contorno da peça, recalculado em segundo plano (~3x/s) e estabilizado: média no tempo + simetria da peça.
 Teclas:  s = gera a PEÇA: desenho técnico (PDF), DXF, peça 3D (STL) e script do Fusion; abre o desenho e, se o add-in estiver instalado (python instalar_fusion.py), o Fusion cria a peça sozinho
          f = tela cheia      q (ou Esc) = sair
 """
@@ -64,7 +64,7 @@ class RastreadorFuros:
             if iou < 0.25 or i in usadas_t or j in usadas_d:
                 continue
             t = self.trilhas[i]
-            t["caixa"] = [0.6 * a + 0.4 * b for a, b in zip(t["caixa"], caixas[j])]
+            t["caixa"] = [0.8 * a + 0.2 * b for a, b in zip(t["caixa"], caixas[j])]   # tela estável (o desenho usa a foto)
             t["conf"] = 0.7 * t["conf"] + 0.3 * confs[j]
             t["acertos"] += 1
             t["faltas"] = 0
@@ -82,27 +82,98 @@ class RastreadorFuros:
 
 
 # ------------------------------------------------------------------------------------- forma ao vivo
-class FormaAoVivo(threading.Thread):
-    """Recalcula o contorno da peça em segundo plano (não trava o vídeo)."""
+def simetrizar(m, centros, iou_min=0.75):
+    """Máscara (float 0..1, já reduzida) + centros dos furos na mesma escala -> média com os espelhos da peça.
+    O espelho é achado pelos furos (homografia furo->furo espelhado), então vale com a câmera inclinada."""
+    C = np.asarray(centros, np.float32).reshape(-1, 2)
+    if len(C) < 6:
+        return m
+    o = C.mean(0)
+    h, w = m.shape
+    A = m > 0.5
+    achados = []
+    for t in np.radians(np.arange(0, 180, 7.5)):
+        u = np.array([np.cos(t), np.sin(t)], np.float32)
+        Cr = 2 * (((C - o) @ u)[:, None] * u) - (C - o) + o
+        d = np.linalg.norm(Cr[:, None] - C[None], axis=2)
+        j = d.argmin(1)
+        tol = 0.6 * np.median(np.sort(np.linalg.norm(C[:, None] - C[None], axis=2), 1)[:, 1])  # ~ meio vão entre furos
+        if np.median(d.min(1)) > 0.35 * tol or len(set(j.tolist())) < 0.8 * len(C):   # os furos têm que casar bem
+            continue
+        T, _ = cv2.findHomography(C, C[j], cv2.RANSAC, max(2.0, tol / 2))
+        if T is None:
+            continue
+        r = cv2.warpPerspective(m, T, (w, h))
+        B = r > 0.5
+        iou = (A & B).sum() / max((A | B).sum(), 1)
+        if iou >= iou_min:
+            achados.append((iou, t, r))
+    # no máximo 2 eixos diferentes (o melhor e outro a >= 30°)
+    achados.sort(key=lambda a: -a[0])
+    usados = []
+    for iou, t, r in achados:
+        if all(abs((np.degrees(t - t2) + 90) % 180 - 90) >= 30 for t2, _ in usados):
+            usados.append((t, r))
+        if len(usados) == 2:
+            break
+    if not usados:
+        return m
+    return (m + sum(r for _, r in usados)) / (1 + len(usados))
 
-    def __init__(self, intervalo=1.0):
+
+class FormaAoVivo(threading.Thread):
+    """Recalcula o contorno da peça em segundo plano (não trava o vídeo).
+    Fica estável: média no tempo (alinhada pelo centro dos furos) + média com os espelhos da peça (simetria)."""
+
+    ESC = 0.5                          # a média é feita em meia resolução (rápido)
+
+    def __init__(self, intervalo=0.35, peso_novo=0.3):
         super().__init__(daemon=True)
-        self.intervalo = intervalo
+        self.intervalo, self.peso_novo = intervalo, peso_novo
         self.entrada = None            # (img, caixas)
         self.contorno = None           # Nx2 px
         self.cortada = False
         self.rodando = True
         self.t_ult = 0.0
+        self.media, self.c_ult, self.n, self.falhas = None, None, 0, 0
 
     def enviar(self, img, caixas):
         if time.time() - self.t_ult >= self.intervalo:
             self.entrada = (img, caixas)
 
+    def _acumular(self, img, contorno, centros):
+        e = self.ESC
+        h, w = int(img.shape[0] * e), int(img.shape[1] * e)
+        m = np.zeros((h, w), np.float32)
+        cv2.drawContours(m, [(contorno * e).astype(np.int32).reshape(-1, 1, 2)], -1, 1.0, -1)
+        cs = np.asarray(centros, float).reshape(-1, 2) * e
+        m = simetrizar(m, cs)
+        mo = cv2.moments((m > 0.5).astype(np.uint8), binaryImage=True)
+        if mo["m00"] == 0:
+            return None
+        c = cs.mean(0) if len(cs) >= 4 else np.array([mo["m10"], mo["m01"]]) / mo["m00"]
+        if self.media is None or self.media.shape != m.shape or np.linalg.norm(c - self.c_ult) > 0.1 * np.sqrt(mo["m00"]):
+            self.media, self.n = m, 1                      # peça nova ou mexeu muito: recomeça
+        else:
+            dx, dy = c - self.c_ult                         # mexeu pouco: arrasta a média junto
+            if abs(dx) + abs(dy) > 0.5:
+                self.media = cv2.warpAffine(self.media, np.float32([[1, 0, dx], [0, 1, dy]]), (w, h))
+            self.n += 1
+            a = max(self.peso_novo, 1.0 / self.n)
+            self.media = (1 - a) * self.media + a * m
+        self.c_ult = c
+        cs_, _ = cv2.findContours((self.media >= 0.5).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if not cs_:
+            return None
+        from scanparts import desenho
+        k = max(cs_, key=cv2.contourArea).reshape(-1, 2).astype(float)
+        return desenho._suavizar(k, frac=0.006) / e
+
     def run(self):
         from scanparts import desenho
         while self.rodando:
             if self.entrada is None:
-                time.sleep(0.05)
+                time.sleep(0.02)
                 continue
             img, caixas = self.entrada
             self.entrada = None
@@ -113,21 +184,43 @@ class FormaAoVivo(threading.Thread):
                 with TRAVA_SAM:
                     contorno, _ = desenho._mascara_peca(img, desenho.MODELO_SAM, centros, cx)
                 self.cortada = desenho.toca_borda(contorno, img.shape)
-                self.contorno = None if self.cortada else contorno
+                if self.cortada:
+                    self.contorno, self.media = None, None
+                else:
+                    self.contorno = self._acumular(img, np.asarray(contorno, float).reshape(-1, 2), centros)
+                self.falhas = 0
             except Exception:
-                self.contorno = None
+                self.falhas += 1                 # uma falha não apaga o contorno; várias seguidas, sim
+                if self.falhas >= 4:
+                    self.contorno, self.media = None, None
 
 
 # ------------------------------------------------------------------------------------- tela
+def furos_homogeneos(trilhas, salto=1.15):
+    """Centros + diâmetros dos furos, com o diâmetro igualado dentro de cada grupo (furos iguais = mesmo círculo)."""
+    if not trilhas:
+        return [], []
+    cx = np.array([t["caixa"] for t in trilhas], float)
+    cen = np.c_[(cx[:, 0] + cx[:, 2]) / 2, (cx[:, 1] + cx[:, 3]) / 2]
+    d = 0.5 * ((cx[:, 2] - cx[:, 0]) + (cx[:, 3] - cx[:, 1]))
+    ordem = np.argsort(d)
+    saida, grupo = d.copy(), [ordem[0]]
+    for a, b in zip(ordem[:-1], ordem[1:]):
+        if d[b] > salto * d[a]:
+            saida[grupo] = np.median(d[grupo]); grupo = []
+        grupo.append(b)
+    saida[grupo] = np.median(d[grupo])
+    return cen, saida
+
+
 def desenhar_overlay(img, trilhas, contorno, fps, fonte_desc, msg=None, cortada=False):
     o = img
     h, w = o.shape[:2]
     e = max(0.6, w / 1280)
     if contorno is not None:
         cv2.polylines(o, [contorno.astype(np.int32).reshape(-1, 1, 2)], True, VERDE, max(2, int(3 * e)), cv2.LINE_AA)
-    for t in trilhas:
-        x0, y0, x1, y1 = map(int, t["caixa"])
-        cv2.rectangle(o, (x0, y0), (x1, y1), AMARELO, max(2, int(2 * e)))
+    for (x, y), d in zip(*furos_homogeneos(trilhas)):
+        cv2.circle(o, (int(round(x)), int(round(y))), int(round(d / 2)), AMARELO, max(2, int(2 * e)), cv2.LINE_AA)
     faixa = o.copy()
     cv2.rectangle(faixa, (0, 0), (w, int(52 * e)), (0, 0, 0), -1)
     cv2.addWeighted(faixa, 0.55, o, 0.45, 0, o)
