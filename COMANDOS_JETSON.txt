@@ -1,12 +1,21 @@
 SCANPARTS - COMANDOS DO JETSON (dia da apresentação)
 =====================================================
 
+RESUMO RÁPIDO (abrir terminal e colar, linha por linha):
+
+   cd ~/ScanParts
+   bash jetson/turbo.sh
+   bash jetson/demo.sh --largura-mm 100 --espessura 3
+
+   (troque 100 e 3 pela largura e espessura medidas com o paquímetro;
+    sem paquímetro use só:  bash jetson/demo.sh )
+   Na demo: s = gerar desenho | f = tela cheia | q = sair
+
+-----------------------------------------------------
+
 1) ENTRAR NA PASTA DO PROJETO
-   (se não souber o nome da pasta, este comando mostra onde está o demo.py)
 
-   find ~ -maxdepth 3 -name demo.py
-
-   cd ~/NOME_DA_PASTA          <- troque pelo que apareceu acima
+   cd ~/ScanParts
 
 
 2) ATUALIZAR (só se tiver internet; se não tiver, pule)
