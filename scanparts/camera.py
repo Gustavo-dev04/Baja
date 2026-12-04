@@ -62,15 +62,46 @@ class FonteCSI:
         self.cap.release()
 
 
+# modos do sensor tentados em ordem (o driver de cada JetPack/módulo aceita modos diferentes); None = deixa o driver escolher
+MODOS_CSI = [(3280, 2464, 21), (1920, 1080, 30), (1640, 1232, 30), (1280, 720, 60), None]
+
+
+def abrir_csi():
+    """IMX219: tenta os modos do sensor até um entregar imagem (espera até 3 s pelo 1º quadro de cada)."""
+    from .captura import CorAoVivo, pipeline_gstreamer
+    tentativas = []
+    for modo in MODOS_CSI:
+        if modo:
+            w, h, fps = modo
+            saida = CSI_SAIDA if w * h > CSI_SAIDA[0] * CSI_SAIDA[1] else None
+            pipe = pipeline_gstreamer(largura=w, altura=h, fps=fps, saida=saida)
+        else:
+            saida = CSI_SAIDA
+            pipe = (f"nvarguscamerasrc sensor-id=0 ! nvvidconv ! video/x-raw, width={saida[0]}, height={saida[1]}, "
+                    f"format=BGRx ! videoconvert ! video/x-raw, format=BGR ! appsink drop=1 max-buffers=1 sync=false")
+        cap = cv2.VideoCapture(pipe, cv2.CAP_GSTREAMER)
+        img, t0 = None, time.time()
+        while cap.isOpened() and time.time() - t0 < 3.0:
+            ok, img = cap.read()
+            if ok and img is not None:
+                break
+            img = None
+            time.sleep(0.05)
+        if img is not None:
+            print(f"Câmera CSI: modo {modo or 'padrão do driver'} -> {img.shape[1]}x{img.shape[0]}")
+            return FonteCSI(cap, CorAoVivo()), f"IMX219 (CSI) {img.shape[1]}x{img.shape[0]}"
+        cap.release()
+        tentativas.append(str(modo or "padrão"))
+        time.sleep(0.5)                     # o nvargus-daemon precisa de um tempo entre aberturas
+    raise RuntimeError("A câmera CSI não entregou imagem nos modos " + ", ".join(tentativas) +
+                       ". Rode: sudo systemctl restart nvargus-daemon  e confira o cabo.")
+
+
 def abrir(source: str, largura=1280, altura=720):
     """Abre a fonte e devolve (objeto com read()/release(), descrição). Lança RuntimeError se não abrir."""
     s = str(source)
     if s.lower() == "csi":
-        # sensor em 3280×2464 (captura não muda); o hardware reduz para 1640×1232 antes da CPU (vídeo fluido)
-        from .captura import CorAoVivo, pipeline_gstreamer
-        cap = FonteCSI(cv2.VideoCapture(pipeline_gstreamer(largura=3280, altura=2464, saida=CSI_SAIDA),
-                                        cv2.CAP_GSTREAMER), CorAoVivo())
-        desc = f"IMX219 (CSI) {CSI_SAIDA[0]}x{CSI_SAIDA[1]}"
+        return abrir_csi()
     elif s.isdigit():
         idx = int(s)
         if platform.system() == "Windows":
