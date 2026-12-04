@@ -97,9 +97,12 @@ def exportar_tensorrt(pt: str | Path, imgsz: int, sam: bool = False) -> Path:
         return destino
     _sem_telemetria()
     from ultralytics import YOLO, FastSAM
+    from ultralytics.utils import checks
+    checks.AUTOINSTALL = False      # não deixa o Ultralytics trocar pacotes (numpy 2 quebra o OpenCV do JetPack)
     print(f"Convertendo {pt.name} para TensorRT FP16 (imgsz {imgsz}). Só na 1ª vez, leva alguns minutos...")
     m = FastSAM(str(pt)) if sam else YOLO(str(pt))
-    saida = Path(m.export(format="engine", half=True, imgsz=imgsz, device=0, workspace=2, verbose=False))
+    saida = Path(m.export(format="engine", half=True, imgsz=imgsz, device=0, workspace=2, simplify=False,
+                          verbose=False))   # simplify=False: só precisa do pacote onnx (sem onnxruntime/onnxslim)
     saida.replace(destino)
     return destino
 

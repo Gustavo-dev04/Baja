@@ -3,4 +3,5 @@
 cd "$(dirname "$0")/.."
 source .venv/bin/activate
 export DISPLAY=${DISPLAY:-:0}
+export YOLO_AUTOINSTALL=false
 python demo.py --source csi --backend tensorrt "$@"
