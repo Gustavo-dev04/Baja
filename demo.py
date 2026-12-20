@@ -233,6 +233,28 @@ def desenhar_overlay(img, trilhas, contorno, fps, fonte_desc, msg=None, cortada=
     return o
 
 
+# ------------------------------------------------------------------------------------- escala (calibração)
+CALIBRACAO = RAIZ / "ia" / "escala_camera.json"     # mm por pixel desta câmera nesta altura (fica só no aparelho)
+
+
+def ler_calibracao(shape):
+    try:
+        d = json.loads(CALIBRACAO.read_text())
+        if tuple(d["resolucao"]) == tuple(shape[:2]):
+            return float(d["mm_por_px"])
+        print(f"AVISO: calibração feita em {d['resolucao']}, a câmera está em {shape[:2]}: ignorada. Calibre de novo.")
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        print(f"AVISO: calibração ilegível ({e})")
+    return None
+
+
+def salvar_calibracao(mm_por_px, shape):
+    CALIBRACAO.write_text(json.dumps({"mm_por_px": mm_por_px, "resolucao": list(shape[:2]),
+                                      "data": datetime.now().isoformat(timespec="seconds")}))
+
+
 # ------------------------------------------------------------------------------------- gerar a peça
 def gerar_peca(img, args, quadros=None):
     """IA (furos + contorno) -> desenho técnico PDF/PNG, DXF, STL, script do Fusion; avisa o add-in do Fusion.
@@ -242,9 +264,22 @@ def gerar_peca(img, args, quadros=None):
     pasta = CAPTURAS / datetime.now().strftime("%Y%m%d_%H%M%S")
     pasta.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(pasta / "foto.jpg"), img)
+    cal = ler_calibracao(img.shape)
+    largura = args.calibrar_mm or args.largura_mm
     with TRAVA_SAM:
-        res = desenho.analisar(quadros if quadros and len(quadros) > 1 else img, desenho.MODELO_FUROS, desenho.MODELO_SAM, args.conf, args.largura_mm,
-                              regularizar=not args.sem_regularizar)
+        res = desenho.analisar(quadros if quadros and len(quadros) > 1 else img, desenho.MODELO_FUROS, desenho.MODELO_SAM, args.conf, largura,
+                              regularizar=not args.sem_regularizar, mm_por_px=cal)
+    tam_px = res["_px"]["tamanho_px"]
+    if args.calibrar_mm:          # peça de medida conhecida: guarda mm por pixel desta câmera nesta altura
+        salvar_calibracao(args.calibrar_mm / tam_px, img.shape)
+        res["conferencia_escala"] = f"CALIBRADO: {args.calibrar_mm:.1f} mm = {tam_px:.0f} px ({args.calibrar_mm / tam_px:.4f} mm/px)"
+    elif args.largura_mm and cal:  # teste de medição: o que a câmera (calibrada) mediu x o paquímetro
+        med = cal * tam_px
+        res["conferencia_escala"] = (f"Camera mediu {med:.1f} mm x paquimetro {args.largura_mm:.1f} mm "
+                                     f"(erro {med - args.largura_mm:+.1f} mm, {100 * (med / args.largura_mm - 1):+.1f}%)")
+    if res.get("conferencia_escala"):
+        print(res["conferencia_escala"])
+        (pasta / "medicao.txt").write_text(res["conferencia_escala"] + "\n", encoding="utf-8")
     cv2.imwrite(str(pasta / "conferencia.jpg"), desenho.conferencia(img, res))
     exportar_dxf(pasta / "peca.dxf", res["contorno"], res["furos"], args.espessura)
     exportar_fusion(pasta / "peca_fusion.py", res["contorno"], res["furos"], args.espessura)
@@ -362,7 +397,11 @@ def main():
     ap.add_argument("--conf-ao-vivo", type=float, default=0.25, help="confiança por quadro ao vivo (o rastreador filtra)")
     ap.add_argument("--nome", default="Peça")
     ap.add_argument("--espessura", type=float, default=3.0)
-    ap.add_argument("--largura-mm", type=float, default=None)
+    ap.add_argument("--largura-mm", type=float, default=None,
+                    help="MAIOR medida da peça no paquímetro (mm). Com a câmera calibrada, serve de conferência")
+    ap.add_argument("--calibrar-mm", type=float, default=None,
+                    help="calibra a escala: ponha uma peça de MAIOR medida conhecida (mm) e aperte s. Vale enquanto "
+                         "a altura da câmera não mudar; depois as peças saem em mm sem paquímetro")
     ap.add_argument("--sem-abrir", action="store_true", help="não abre o PDF e a peça 3D depois do 's'")
     ap.add_argument("--quadros", type=int, default=5,
                     help="quantos quadros do último 1,5 s a tecla s junta (furos por maioria, forma por votação); 1 = só o atual")
@@ -459,7 +498,7 @@ def main():
                     if not args.sem_abrir:
                         abrir_fusion()
                         abrir_arquivo(pasta / "desenho_tecnico.pdf")
-                    msg = f"Peca gerada: capturas/{pasta.name}  ({len(res['furos'])} furos) - PDF, DXF, STL e Fusion"
+                    msg = res.get("conferencia_escala") or f"Peca gerada: capturas/{pasta.name}  ({len(res['furos'])} furos) - PDF, DXF, STL e Fusion"
                     print(msg)
                 except Exception as e:
                     traceback.print_exc()

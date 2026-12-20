@@ -80,16 +80,26 @@ RESUMO RÁPIDO (abrir terminal e colar, linha por linha):
 
 9) PEÇAS NOVAS: TESTE DE MEDIÇÃO + FOTOS PARA TREINAR A IA
 
-   a) Testar como está (sem treinar), uma peça por vez:
-      bash jetson/demo.sh --largura-mm LARGURA --espessura ESP --nome NOME_DA_PECA
-      aperte  s  -> guarde o PDF e o conferencia.jpg da pasta capturas/
-      Meça no paquímetro: largura, altura, 2-3 furos (diâmetro) e a distância
-      entre 2 furos. Anote para comparar com o desenho.
+   ATENÇÃO: o "100" dos exemplos acima é só exemplo. A estrela deu 94 mm
+   porque foi usado 100 no lugar da medida real (270).
 
-   b) Fotos para treinar (uma peça por vez, ~80 fotos cada, 1-2 min):
+   a) CALIBRAR A CÂMERA (1 vez; refazer só se mudar a ALTURA da câmera):
+      ponha uma peça de MAIOR MEDIDA conhecida (ex.: a estrela, 270 mm) e:
+      bash jetson/demo.sh --calibrar-mm 270
+      aperte  s  -> aparece "CALIBRADO: 270.0 mm = ... px". Saia com q.
+      Daí em diante TODA peça sai em mm, sem precisar do paquímetro:
+      bash jetson/demo.sh --nome NOME_DA_PECA
+
+   b) TESTE DE MEDIÇÃO (câmera calibrada x paquímetro), uma peça por vez:
+      bash jetson/demo.sh --largura-mm MEDIDA_DO_PAQUIMETRO --nome NOME_DA_PECA
+      aperte  s  -> mostra "Camera mediu X mm x paquimetro Y mm (erro ...)"
+      (fica salvo em capturas/<pasta>/medicao.txt). Use uma peça DIFERENTE
+      da usada na calibração. Anote também 2-3 furos medidos no paquímetro.
+
+   c) Fotos para treinar (uma peça por vez, ~80 fotos cada, 1-2 min):
       bash jetson/coletar.sh NOME_DA_PECA
       Gire e mude a peça de lugar; com e sem luz extra; SEM mão no quadro;
       peça INTEIRA na imagem.  q = sair.
 
-   c) Enviar as fotos para o GitHub (precisa de internet):
+   d) Enviar as fotos para o GitHub (precisa de internet):
       bash jetson/enviar_fotos.sh

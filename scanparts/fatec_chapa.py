@@ -101,12 +101,12 @@ def montar_fatec_chapa(res: dict, espessura: float | None = None, nome: str = "P
     externo = _contorno_externo(res["contorno"])
     furos = [_circulo(f["centro"][0], f["centro"][1], f["diametro_cad"] / 2) for f in res["furos"]]
 
-    if not res.get("largura_informada_mm"):
+    if res.get("escala") == "sem escala":
         avisos.append("SEM ESCALA: medidas em unidades da foto (maior dimensão = 100), NÃO em mm. "
                       "Refazer o scan com --largura-mm antes de cortar.")
     else:
-        avisos.append("Escala pela largura informada (paquímetro); precisão esperada da câmera ~±0,5 mm. "
-                      "Conferir medidas críticas.")
+        fonte = "calibração da câmera" if res.get("fonte_escala") == "calibracao" else "largura informada (paquímetro)"
+        avisos.append(f"Escala pela {fonte}; conferir medidas críticas com paquímetro.")
     reg = res.get("regularizacao")
     if reg:
         avisos.append(f"Contorno regularizado pela IA ({reg.get('simetria')}; furos agrupados em diâmetros iguais).")

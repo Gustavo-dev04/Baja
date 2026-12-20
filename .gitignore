@@ -16,3 +16,4 @@ ov_cache/
 ia/modelos/*_openvino_model/
 capturas/
 dados_forma/
+ia/escala_camera.json

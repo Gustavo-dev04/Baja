@@ -435,7 +435,8 @@ def _centros(caixas):
 
 
 # ---------------------------------------------------------------------------------------------- geometria
-def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, largura_mm=None, regularizar=True):
+def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, largura_mm=None, regularizar=True,
+             mm_por_px=None):
     """img: uma foto, ou uma lista de quadros seguidos (mais estável: furos por maioria, forma por votação)."""
     fusao = None
     if isinstance(img, (list, tuple)):
@@ -477,7 +478,13 @@ def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, l
     # pixels -> unidades do desenho (Y para cima)
     (_, _), (rw, rh), _ = cv2.minAreaRect(contorno_desenho.astype(np.float32))
     tamanho_px = max(rw, rh)                     # maior dimensão da peça na orientação dela (não na da foto)
-    escala = (largura_mm if largura_mm else 100.0) / tamanho_px
+    # escala: largura medida (paquímetro) > calibração da câmera (mm por pixel, câmera fixa) > sem escala (maior dim. = 100)
+    if largura_mm:
+        escala, fonte_escala = largura_mm / tamanho_px, "largura"
+    elif mm_por_px:
+        escala, fonte_escala = float(mm_por_px), "calibracao"
+    else:
+        escala, fonte_escala = 100.0 / tamanho_px, None
     P = np.c_[contorno_desenho[:, 0], -contorno_desenho[:, 1]] * escala
     ents, info = _entidades(P)
     for e in ents:   # contorno de foto vira polilinha: fecha (último ponto = primeiro) para o CAD achar o perfil
@@ -490,7 +497,8 @@ def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, l
         furos.append({"centro": (cx * escala, -cy * escala), "raio_cad": round(diam / 2, 2), "diametro_cad": round(diam, 2),
                       "redondo": True, "confianca_ia": round(float(c), 3), "origem": "IA" if c > 0 else "geometria", "interpretacao": {"texto": "Furo"}})
     res = {"contorno": ents, "contorno_info": info, "contorno_pontos_mm": P, "furos": furos,
-           "escala": "mm aprox." if largura_mm else "sem escala", "largura_informada_mm": largura_mm}
+           "escala": "mm aprox." if fonte_escala else "sem escala", "largura_informada_mm": largura_mm,
+           "fonte_escala": fonte_escala, "mm_por_px": escala if fonte_escala else None}
     if fusao is not None:
         res["fusao"] = fusao
     if reg is not None:
@@ -502,7 +510,7 @@ def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, l
         f["interpretacao"] = {"texto": f"F{k}"}
     pts = res["contorno_pontos_mm"]
     res["dimensoes"] = {"largura": round(float(np.ptp(pts[:, 0])), 1), "altura": round(float(np.ptp(pts[:, 1])), 1)}
-    res["_px"] = {"contorno": contorno_px, "caixas": caixas, "confs": confs}
+    res["_px"] = {"contorno": contorno_px, "caixas": caixas, "confs": confs, "tamanho_px": float(tamanho_px)}
     return res
 
 
@@ -583,7 +591,8 @@ def folha_pdf(res, caminho: Path, nome_peca="Peça", espessura=None, desenho_n="
     # notas
     notas = ["NOTAS:", f"1. Desenho gerado por IA a partir de foto ({len(res['furos'])} furos).",
              "2. Contorno: YOLO11n-seg treinado com fotos da peça (reserva: FastSAM); furos: YOLO11n (equipe).",
-             ("3. Cotas aproximadas, escala pela largura informada." if un == "mm" else "3. SEM ESCALA: proporções da foto (maior dim. = 100 un.)."),
+             (("3. Cotas aproximadas, escala pela largura informada." if res.get("fonte_escala") != "calibracao" else
+              "3. Cotas aproximadas, escala pela calibração da câmera (altura fixa).") if un == "mm" else "3. SEM ESCALA: proporções da foto (maior dim. = 100 un.)."),
              "4. Conferir medidas críticas com paquímetro."]
     reg = res.get("regularizacao")
     if reg:
