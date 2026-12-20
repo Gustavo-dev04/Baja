@@ -76,3 +76,20 @@ RESUMO RÁPIDO (abrir terminal e colar, linha por linha):
    Reinicie e rode a conversão sozinha antes da demo:
    bash jetson/preparar_modelos.sh
    bash jetson/demo.sh --largura-mm 100 --espessura 3
+
+
+9) PEÇAS NOVAS: TESTE DE MEDIÇÃO + FOTOS PARA TREINAR A IA
+
+   a) Testar como está (sem treinar), uma peça por vez:
+      bash jetson/demo.sh --largura-mm LARGURA --espessura ESP --nome NOME_DA_PECA
+      aperte  s  -> guarde o PDF e o conferencia.jpg da pasta capturas/
+      Meça no paquímetro: largura, altura, 2-3 furos (diâmetro) e a distância
+      entre 2 furos. Anote para comparar com o desenho.
+
+   b) Fotos para treinar (uma peça por vez, ~80 fotos cada, 1-2 min):
+      bash jetson/coletar.sh NOME_DA_PECA
+      Gire e mude a peça de lugar; com e sem luz extra; SEM mão no quadro;
+      peça INTEIRA na imagem.  q = sair.
+
+   c) Enviar as fotos para o GitHub (precisa de internet):
+      bash jetson/enviar_fotos.sh

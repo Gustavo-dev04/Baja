@@ -5,6 +5,7 @@ Mostra a câmera e salva quadros LIMPOS (sem desenho na tela) em dados_forma/:
   - ESPAÇO: salva uma foto na hora;   a: liga/desliga o automático;   q/Esc: sai.
 
 Uso:  python coletar.py --source http://192.168.15.3:4747/video
+      Jetson: bash jetson/coletar.sh NOME_DA_PECA   (uma pasta por peça)
 Dica: vá girando e mudando a peça de lugar na folha, inclinando um pouco o celular, com e sem luz extra.
       ~150 fotos em 2-3 minutos é o bastante. Sempre com a peça INTEIRA no quadro.
 """
@@ -26,9 +27,13 @@ def main():
     ap.add_argument("--source", default="0", help="webcam (0, 1...), URL do DroidCam ou vídeo")
     ap.add_argument("--intervalo", type=float, default=0.8, help="segundos entre fotos automáticas")
     ap.add_argument("--max", type=int, default=300, help="para de salvar ao chegar nesse total")
+    ap.add_argument("--peca", default=None, help="nome da peça (salva em dados_forma/<peca>/; uma pasta por peça)")
     args = ap.parse_args()
 
-    PASTA.mkdir(exist_ok=True)
+    global PASTA
+    if args.peca:
+        PASTA = PASTA / args.peca
+    PASTA.mkdir(parents=True, exist_ok=True)
     fonte, desc = camera.abrir(args.source)
     cap = camera.CapturaThread(fonte)
     print(f"Fonte: {desc}\nSalvando em: {PASTA}")
