@@ -558,6 +558,56 @@ def _centros(caixas):
 
 
 # ---------------------------------------------------------------------------------------------- geometria
+MODULOS = (0.5, 0.6, 0.7, 0.8, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12, 16, 20)   # série ISO 54 (1ª escolha + usuais)
+
+
+def _dentes(img, cheia):
+    """Engrenagem: conta os dentes pela cor ao longo de anéis na faixa dos dentes (elipse ajustada = perspectiva).
+
+    A máscara sozinha não resolve dente pequeno (~1 px de altura a 50 cm), mas a cor ao longo do anel alterna
+    metal/fundo z vezes: o pico da FFT dá z. Só vale para peça quase redonda (dentes rasos); estrela e cruz ficam de
+    fora pelo raio mínimo/máximo. Retorna (z, diâmetro externo em px) ou None."""
+    cs = cv2.findContours(cheia, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]
+    if not cs:
+        return None
+    c = max(cs, key=cv2.contourArea)
+    if len(c) < 50:
+        return None
+    (cx, cy), (a, b), th = cv2.fitEllipse(c)
+    ct, st = math.cos(math.radians(th)), math.sin(math.radians(th))
+    d = c.reshape(-1, 2).astype(np.float64) - (cx, cy)          # contorno no referencial da elipse, normalizado
+    u = (d[:, 0] * ct + d[:, 1] * st) / (a / 2)
+    v = (-d[:, 0] * st + d[:, 1] * ct) / (b / 2)
+    r = np.hypot(u, v)
+    if np.percentile(r, 2) < 0.8 * np.percentile(r, 98):        # pontas fundas (estrela, cruz): não é engrenagem
+        return None
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
+    n = 4096
+    t = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    melhor = None
+    for esc in np.linspace(0.93, 0.995, 14):
+        ex, ey = esc * a / 2 * np.cos(t), esc * b / 2 * np.sin(t)
+        x = (cx + ex * ct - ey * st).astype(np.float32).reshape(1, -1)
+        y = (cy + ex * st + ey * ct).astype(np.float32).reshape(1, -1)
+        amo = cv2.remap(g, x, y, cv2.INTER_LINEAR).reshape(-1, 3)
+        amo = amo - amo.mean(0)
+        sinal = amo @ np.linalg.svd(amo, full_matrices=False)[2][0]   # direção de maior contraste (metal x fundo)
+        F = np.abs(np.fft.rfft(sinal))
+        k = 12 + int(np.argmax(F[12:400]))
+        snr = F[k] / (np.median(F[12:400]) + 1e-9)
+        if melhor is None or snr > melhor[1]:
+            melhor = (k, snr)
+    if melhor[1] < 25:
+        return None
+    return melhor[0], float(np.percentile(r, 98) * max(a, b))
+
+
+def _modulo(de_mm, z):
+    m = de_mm / (z + 2)
+    padrao = min(MODULOS, key=lambda q: abs(q - m))
+    return m, (padrao if abs(padrao - m) <= 0.08 * m else None)
+
+
 def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, largura_mm=None, regularizar=True,
              mm_por_px=None):
     """img: uma foto, ou uma lista de quadros seguidos (mais estável: furos por maioria, forma por votação)."""
@@ -657,6 +707,18 @@ def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, l
            "fonte_escala": fonte_escala, "mm_por_px": escala if fonte_escala else None}
     if fusao is not None:
         res["fusao"] = fusao
+    try:
+        dentes = _dentes(img, cheia)
+    except Exception:
+        dentes = None
+    if dentes is not None:
+        z, de_px = dentes
+        eng = {"dentes": int(z)}
+        if fonte_escala:
+            de = de_px * escala
+            m, padrao = _modulo(de, z)
+            eng.update(diametro_externo=round(de, 1), modulo_calc=round(m, 2), modulo_padrao=padrao)
+        res["engrenagem"] = eng
     if reg is not None:
         res["regularizacao"] = {k: reg[k] for k in ("simetria", "giro", "notas", "grupos", "perspectiva")}
     # regularizado: o referencial já está nos eixos de simetria, só translada; senão, alinha pela maior aresta reta
@@ -769,13 +831,21 @@ def folha_pdf(res, caminho: Path, nome_peca="Peça", espessura=None, desenho_n="
                  ([f"{len(reg['grupos'])} diâmetro(s) de furo"] if reg["grupos"] else [])
         if partes:
             notas.append("5. Regularizado: " + "; ".join(partes) + ".")
+    eng = res.get("engrenagem")
+    if eng:
+        t = f"{len(notas)}. Engrenagem: {eng['dentes']} dentes (±1, contados pela foto)"
+        if eng.get("diametro_externo"):
+            t += f"; Ø ext. ≈ {eng['diametro_externo']} mm; módulo ≈ {eng['modulo_calc']}"
+            t += f" (padrão provável m{eng['modulo_padrao']:g})" if eng.get("modulo_padrao") else ""
+        notas.append(t + ".")
     import textwrap
     linhas_notas = []
     for i, t in enumerate(notas):            # quebra notas longas para não invadir o quadro de título
         partes = textwrap.wrap(t, 62) or [t]
         linhas_notas += [(partes[0], i == 0)] + [("    " + p, False) for p in partes[1:]]
+    passo = min(4.0, 43.0 / max(1, len(linhas_notas) - 1))     # muitas notas: aperta para caber acima da margem
     for i, (t, negrito) in enumerate(linhas_notas):
-        ax.text(24, 54 - i * 4, t, fontsize=6.5, weight="bold" if negrito else "normal")
+        ax.text(24, 54 - i * passo, t, fontsize=6.5 if passo >= 3.6 else 6, weight="bold" if negrito else "normal")
 
     # legenda (carimbo)
     bx, by, bw, bh = 117, 10, 170, 32

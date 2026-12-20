@@ -294,6 +294,10 @@ def gerar_peca(img, args, quadros=None):
     if res.get("conferencia_escala"):
         print(res["conferencia_escala"])
         (pasta / "medicao.txt").write_text(res["conferencia_escala"] + "\n", encoding="utf-8")
+    eng = res.get("engrenagem")
+    if eng:
+        print(f"Engrenagem: {eng['dentes']} dentes" + (f", Ø ext. {eng['diametro_externo']} mm, módulo ≈ "
+              f"{eng['modulo_calc']}" if eng.get("diametro_externo") else " (sem escala: módulo não calculado)"))
     cv2.imwrite(str(pasta / "conferencia.jpg"), desenho.conferencia(img, res))
     abert = res.get("aberturas", [])
     exportar_dxf(pasta / "peca.dxf", res["contorno"], res["furos"], args.espessura, abert)

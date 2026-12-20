@@ -311,11 +311,13 @@ def segmentar_contorno(pts_mm: np.ndarray, passo: float = 0.2, raio_reta: float 
     info = {"tipo": "retas_arcos", "retas": sum(e.tipo == "linha" for e in ents),
             "arcos": sum(e.tipo == "arco" for e in ents), "polilinhas": sum(e.tipo == "polilinha" for e in ents)}
     # rede de segurança: se o CAD reconstruído se afasta dos pontos medidos, usa polilinha fiel
-    dmax, dmed = desvio_maximo(P[::2], amostrar_entidades(ents, 0.05))
+    amostra = amostrar_entidades(ents, 0.05)
+    dmax, dmed = desvio_maximo(P[::2], amostra) if len(amostra) else (float("inf"), float("inf"))
     info["desvio_max_mm"], info["desvio_medio_mm"] = round(dmax, 3), round(dmed, 3)
     if dmax > desvio_aceito:
         pts = _simplificar(np.vstack([P, P[:1]]), 0.05)
-        info = {"tipo": "polilinha", "motivo": f"ajuste em retas/arcos desviou {dmax:.2f} mm", "desvio_max_mm": 0.05}
+        info = {"tipo": "polilinha", "motivo": f"ajuste em retas/arcos desviou {dmax:.2f} mm" if len(amostra)
+                else "ajuste em retas/arcos não gerou entidades", "desvio_max_mm": 0.05}
         return [Polilinha([tuple(map(float, p)) for p in pts])], info
     return ents, info
 
