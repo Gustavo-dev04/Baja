@@ -407,6 +407,9 @@ def _furos_geometria(img, cheia, caixas):
     else:
         a = dentro.sum()
         amin, amax = 0.0003 * a, 0.03 * a
+    # nunca menor que 3,5 % do tamanho da peça: vão entre dentes, risco e marca escura não viram furo
+    _, _, bw, bh = cv2.boundingRect(cheia)
+    amin = max(amin, (0.035 * max(bw, bh)) ** 2)
     novos = []
     for c in cv2.findContours(escuro, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)[0]:
         area = cv2.contourArea(c)
@@ -591,7 +594,13 @@ def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, l
     dentro_px = _cheia(contorno_px, img.shape)
     for c in abert_px:
         cv2.drawContours(dentro_px, [c.astype(np.int32).reshape(-1, 1, 2)], -1, 0, -1)
-    manter = [i for i, cx in enumerate(caixas) if _metal_em_volta(dentro_px, cx) >= 0.75]
+    borda_px = contorno_px.astype(np.float32).reshape(-1, 1, 2)
+
+    def longe_da_borda(cx):           # furo duvidoso da IA (conf < 0,5) colado na borda: dente, sombra, reflexo
+        r = 0.25 * ((cx[2] - cx[0]) + (cx[3] - cx[1]))
+        return cv2.pointPolygonTest(borda_px, ((cx[0] + cx[2]) / 2, (cx[1] + cx[3]) / 2), True) >= 2.0 * r
+    manter = [i for i, cx in enumerate(caixas) if _metal_em_volta(dentro_px, cx) >= 0.75
+              and (confs[i] == 0 or confs[i] >= 0.5 or longe_da_borda(cx))]
     caixas, confs, centros = caixas[manter], confs[manter], centros[manter]
 
     # regularização: simetria + diâmetros agrupados (o desenho fica homogêneo; a foto tem perspectiva e ruído)
