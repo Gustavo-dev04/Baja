@@ -78,6 +78,85 @@ def _nome_grupo(n, geradores):
     return "simetria em 1 eixo"
 
 
+# ---------------------------------------------------------------- giro de ordem N (estrela 5, cubo de 4 braços...)
+IOU_GIRO = 0.80       # máscara girada 360°/N sobre ela mesma
+CONTRASTE_GIRO = 0.08 # ... e bem acima do típico dos outros N (um disco liso bate em todos: não é sinal)
+
+
+def _rot(ang):
+    c, s = math.cos(ang), math.sin(ang)
+    return np.array([[c, -s], [s, c]])
+
+
+def _ordem_giro(A, P, tol):
+    """Maior N (3..12) com a forma (e os furos fora do centro) iguais girando 360°/N em volta do centro do quadro."""
+    S = A.shape[0]
+    f = min(1.0, 240.0 / S)
+    a = cv2.resize(A.astype(np.uint8), None, fx=f, fy=f, interpolation=cv2.INTER_NEAREST)
+    cc = ((a.shape[1] - 1) / 2, (a.shape[0] - 1) / 2)
+    ious = {}
+    for N in range(2, 13):
+        M = cv2.getRotationMatrix2D(cc, 360.0 / N, 1.0)
+        ious[N] = _iou(a > 0, cv2.warpAffine(a, M, a.shape[::-1], flags=cv2.INTER_NEAREST) > 0)
+    fora = P[np.linalg.norm(P, axis=1) > tol] if len(P) else P
+    for N in range(12, 2, -1):
+        # tem que ser um PICO: bem acima de N-1 e N+1 (quase-disco sobe aos poucos com N e não é simetria)
+        vizinhos = [ious[k] for k in (N - 1, N + 1) if k in ious]
+        if ious[N] < IOU_GIRO or ious[N] < max(vizinhos) + CONTRASTE_GIRO:
+            continue
+        if len(fora):
+            alvo = fora @ _rot(2 * math.pi / N).T
+            d = np.linalg.norm(alvo[:, None] - fora[None], axis=2).min(axis=1)
+            if (d <= tol).mean() < FUROS_MIN:
+                continue
+        return N, ious[N]
+    return 0, 0.0
+
+
+def _media_geral(A, mats):
+    """Forma média (mediana da distância à borda) entre as cópias A transformada por cada matriz 2×2 (centro no meio)."""
+    S = A.shape[0]
+    c = (S - 1) / 2
+    d = _sdf(A)
+    copias = []
+    for g in mats:
+        M = np.c_[g, c - g @ np.array([c, c])]
+        copias.append(cv2.warpAffine(d, M, (S, S), flags=cv2.INTER_LINEAR, borderValue=float(d.min())))
+    return np.median(np.stack(copias), axis=0) > 0
+
+
+def _ponta_para_cima(A, P):
+    """Peça de pontas (estrela, braços): gira o desenho para uma ponta ficar em cima. Quase-disco: deixa como está."""
+    S = A.shape[0]
+    c = (S - 1) / 2
+    cs, _ = cv2.findContours(A.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not cs:
+        return A, P
+    q = max(cs, key=cv2.contourArea).reshape(-1, 2).astype(float) - c
+    r = np.hypot(q[:, 0], q[:, 1])
+    if (r.max() - r.min()) < 0.2 * r.max():
+        return A, P
+    phi = math.atan2(q[r.argmax(), 1], q[r.argmax(), 0])     # ângulo da ponta (y para baixo)
+    g = _rot(-math.pi / 2 - phi)                              # leva a ponta para -90° (em cima)
+    M = np.c_[g, c - g @ np.array([c, c])]
+    A2 = cv2.warpAffine(A.astype(np.uint8), M, (S, S), flags=cv2.INTER_NEAREST) > 0
+    return A2, (P @ g.T if len(P) else P)
+
+
+def _media_furos(P, diams, mats, tol):
+    novosP, novosD = P.copy(), diams.copy()
+    for i, p in enumerate(P):
+        est, ds = [], []
+        for g in mats:
+            d = np.linalg.norm(P - g @ p, axis=1)
+            j = int(d.argmin())
+            if d[j] <= tol:
+                est.append(np.linalg.inv(g) @ P[j]); ds.append(diams[j])
+        if est:
+            novosP[i], novosD[i] = np.mean(est, axis=0), np.mean(ds)
+    return novosP, novosD
+
+
 def _particao(v, k):
     """Melhor divisão de v (ordenado) em k grupos contíguos: menor soma das variâncias. n pequeno, força bruta."""
     import itertools
@@ -185,8 +264,20 @@ def regularizar(cheia, centros, diams):
     geradores = [op for op, (iou, frac) in notas.items() if aceita(iou, frac)]
     G = _grupo(geradores) if geradores else [np.eye(2, dtype=int)]
 
+    # 1b) giro de ordem N (3..12): estrela, peças de N braços. Só quando espelho/90° não deram a simetria toda
+    n_giro, iou_giro = (0, 0.0) if len(G) > 2 else _ordem_giro(A, P, tol)
     # 2) média entre as partes iguais
-    if len(G) > 1:
+    if n_giro >= 3:
+        Rk = [_rot(2 * math.pi * k / n_giro) for k in range(n_giro)]
+        espelho = [OPS[g].astype(float) for g in geradores if g.startswith("espelho")][:1]
+        mats = Rk + [r @ espelho[0] for r in Rk] if espelho else Rk
+        A = _media_geral(A, mats)
+        P, diams = _media_furos(P, diams, mats, tol)
+        notas["giro"] = (round(float(iou_giro), 3), n_giro)
+        A, P = _ponta_para_cima(A, P)
+        descricao = (f"simetria de giro {n_giro}× ({360 / n_giro:.0f}°) e {n_giro} eixos" if espelho
+                     else f"simetria de giro {n_giro}× ({360 / n_giro:.0f}°)")
+    elif len(G) > 1:
         A = _media_forma(A, G, S, geradores, notas)
         novosP, novosD = P.copy(), diams.copy()
         for i, p in enumerate(P):
