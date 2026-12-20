@@ -16,7 +16,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .geometria import ajustar_retas_arcos, amostrar_entidades, desvio_maximo, segmentar_contorno
+from .geometria import Polilinha, ajustar_retas_arcos, amostrar_entidades, desvio_maximo, segmentar_contorno
 from .medicao import alinhar
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -111,12 +111,82 @@ def toca_borda(contorno_px, shape, margem=3):
     return bool(c[:, 0].min() <= margem or c[:, 1].min() <= margem or c[:, 0].max() >= W - 1 - margem or c[:, 1].max() >= H - 1 - margem)
 
 
+def _fundo_lab(img, cheia):
+    """Cor do fundo logo em volta da peça (faixa fora da máscara). Devolve (dist, limiar): dist = quanto cada pixel
+    difere do fundo (L com meio peso: a vinheta da câmera muda mais o brilho que a cor). None se não der para separar."""
+    a = cheia.sum() / 255
+    if a < 400:
+        return None
+    lab = cv2.cvtColor(cv2.GaussianBlur(img, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+    r1, r2 = int(max(3, 0.03 * math.sqrt(a))), int(max(8, 0.08 * math.sqrt(a)))
+    el = lambda r: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    anel = (cv2.dilate(cheia, el(r2)) > 0) & ~(cv2.dilate(cheia, el(r1)) > 0)
+    if anel.sum() < 200:
+        return None
+    cor = np.median(lab[anel], axis=0)
+    dif = lab - cor
+    dist = np.sqrt((0.5 * dif[..., 0]) ** 2 + dif[..., 1] ** 2 + dif[..., 2] ** 2)
+    limiar = float(np.clip(2.0 * np.percentile(dist[anel], 80), 8, 22))
+    dentro = cv2.erode(cheia, el(r1)) > 0
+    # a peça (o metal, não as janelas) tem que diferir do fundo; senão não dá para separar
+    if dentro.sum() < 100 or (dist[dentro] > 1.5 * limiar).mean() < 0.3:
+        return None
+    return dist, limiar
+
+
+def _aberturas(img, cheia, caixas=(), fundo=None):
+    """Aberturas internas que NÃO são furos redondos (janelas de engrenagem, rasgos, recortes): regiões dentro da peça
+    com a cor do fundo. Devolve (contornos px das aberturas, caixas de aberturas redondas = furos que a IA perdeu)."""
+    fundo = fundo or _fundo_lab(img, cheia)
+    if fundo is None:
+        return [], np.zeros((0, 4))
+    dist, limiar = fundo
+    a = cheia.sum() / 255
+    e = int(max(3, 0.012 * math.sqrt(a)))
+    el = lambda r: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    dentro = cv2.erode(cheia, el(e)) > 0
+    cand = (dist < limiar) & dentro
+    caixas = np.asarray(caixas, float).reshape(-1, 4)
+    for x0, y0, x1, y1 in caixas:                        # furos redondos já são da IA
+        m = 0.25 * max(x1 - x0, y1 - y0)
+        cand[int(max(0, y0 - m)):int(y1 + m) + 1, int(max(0, x0 - m)):int(x1 + m) + 1] = False
+    k = int(max(2, 0.006 * math.sqrt(a)))
+    u = cv2.morphologyEx(cand.astype(np.uint8) * 255, cv2.MORPH_OPEN, el(k))
+    u = cv2.morphologyEx(u, cv2.MORPH_CLOSE, el(k))
+    lado = np.median(np.sqrt((caixas[:, 2] - caixas[:, 0]) * (caixas[:, 3] - caixas[:, 1]))) if len(caixas) else 0
+    area_min = max(0.002 * a, (1.2 * lado) ** 2 * 0.785)
+    borda = dentro & ~(cv2.erode(dentro.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
+    abert, redondas = [], []
+    for c in cv2.findContours(u, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]:
+        area = cv2.contourArea(c)
+        if area < area_min or area > 0.6 * a:
+            continue
+        m = np.zeros_like(u); cv2.drawContours(m, [c], -1, 255, 2)
+        if (m.astype(bool) & borda).sum() > 0.15 * len(c):   # encosta na borda da peça: é reentrância, não abertura
+            continue
+        # em volta de uma abertura de verdade tem material da peça (não fundo nem uma máscara que vazou)
+        mc = np.zeros_like(u); cv2.drawContours(mc, [c], -1, 255, -1)
+        faixa = (cv2.dilate(mc, el(2 * e)) > 0) & (mc == 0)
+        if (dist[faixa] > 1.5 * limiar).mean() < 0.7:
+            continue
+        per = cv2.arcLength(c, True)
+        x, y, w, h = cv2.boundingRect(c)
+        if 4 * math.pi * area / per ** 2 > 0.85 and max(w, h) < 1.3 * min(w, h):
+            redondas.append((x, y, x + w, y + h))            # abertura redonda = furo (vai para a tabela de furos)
+            continue
+        abert.append(_suavizar(c.reshape(-1, 2).astype(float), frac=0.003))
+    return abert, np.array(redondas, float).reshape(-1, 4)
+
+
 def _tirar_sombra(img, cheia, caixas=()):
     """Tira da máscara a sombra (e a parede lateral) colada na peça: região escura, bem mais escura que o metal,
     ligada à borda da máscara. Os furos também são escuros, mas ficam no miolo e não encostam na borda."""
     g = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.float32)
     dentro = cheia > 0
     livre = dentro.copy()
+    fundo = _fundo_lab(img, cheia)
+    if fundo is not None:                                # janelas da peça mostram o fundo: não é metal nem sombra
+        livre &= ~(fundo[0] < fundo[1])
     for x0, y0, x1, y1 in caixas:                       # furos não contam como metal nem como sombra
         m = 0.15 * max(x1 - x0, y1 - y0)
         livre[int(max(0, y0 - m)):int(y1 + m) + 1, int(max(0, x0 - m)):int(x1 + m) + 1] = False
@@ -279,9 +349,17 @@ def _acabar_mascara(img, cheia, caixas, sombra=True):
         cheia = _tirar_sombra(img, cheia, caixas)
     # limpa "vazamentos" finos (sombra, reflexo) sem comer os cantos da peça
     d = int(max(3, 0.012 * math.sqrt(cheia.sum() / 255)))
-    cheia = cv2.morphologyEx(cheia, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * d + 1, 2 * d + 1)))
+    aberta = cv2.morphologyEx(cheia, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * d + 1, 2 * d + 1)))
+    # vazamento é 1 ou 2 pedaços; dezenas de pedacinhos em volta são dentes/serrilhado da peça: não tira
+    n, rot, st, _ = cv2.connectedComponentsWithStats(((cheia > 0) & (aberta == 0)).astype(np.uint8))
+    if n - 1 < 24:
+        cheia = aberta
+    else:                                   # muitos pedaços: tira só os grandes (vazamentos), deixa os dentes
+        areas = st[1:, cv2.CC_STAT_AREA]
+        grandes = 1 + np.flatnonzero(areas >= max(4 * d * d, 5 * np.median(areas)))
+        cheia = np.where(np.isin(rot, grandes), 0, cheia).astype(np.uint8)
     cs, _ = cv2.findContours(cheia, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-    return _suavizar(max(cs, key=cv2.contourArea).reshape(-1, 2).astype(float)), cheia
+    return _suavizar_fiel(max(cs, key=cv2.contourArea).reshape(-1, 2).astype(float)), cheia
 
 
 def _furos_geometria(img, cheia, caixas):
@@ -318,11 +396,23 @@ def _furos_geometria(img, cheia, caixas):
     return np.array(novos, float).reshape(-1, 4)
 
 
-def _suavizar(c, frac=0.004):
+def _suavizar_fiel(c):
+    """Suaviza sem apagar detalhe fino de verdade (dentes de engrenagem, serrilhado): se a suavização normal mexe
+    mais de 1 % do tamanho da peça no contorno, ela estava comendo forma -> só tira o serrilhado do pixel."""
+    c = np.asarray(c, float)
+    s = _suavizar(c)
+    dev = np.percentile(np.hypot(*(s - c).T), 95)
+    if dev > max(4.0, 0.01 * np.ptp(c, axis=0).max()):
+        return _suavizar(c, sigma_px=1.5)
+    return s
+
+
+def _suavizar(c, frac=0.004, sigma_px=None):
     """Suaviza o contorno fechado (gaussiana circular, sigma = 0,4 % do perímetro): tira o serrilhado da máscara."""
     n = len(c)
     perim = np.sum(np.hypot(*np.diff(np.vstack([c, c[:1]]), axis=0).T))
-    sigma = max(1.0, frac * perim / max(perim / n, 1e-6))
+    passo = max(perim / n, 1e-6)
+    sigma = max(1.0, (sigma_px / passo) if sigma_px else frac * perim / passo)
     r = int(3 * sigma)
     k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2); k /= k.sum()
     ext = np.vstack([c[-r:], c, c[:r]])
@@ -394,7 +484,7 @@ def _fundir_quadros(quadros, modelo_furos, modelo_sam, conf, n_sam=3):
     cs, _ = cv2.findContours(cheia, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     cheia = np.zeros_like(cheia)
     cv2.drawContours(cheia, [max(cs, key=cv2.contourArea)], -1, 255, -1)
-    contorno = _suavizar(max(cs, key=cv2.contourArea).reshape(-1, 2).astype(float))
+    contorno = _suavizar_fiel(max(cs, key=cv2.contourArea).reshape(-1, 2).astype(float))
     info = {"quadros": len(quadros), "quadros_validos": len(validos), "mascaras_votadas": n,
             "furos_por_quadro": [len(d[0]) for d in dets]}
     return ref, caixas, confs, contorno, cheia, info
@@ -456,9 +546,21 @@ def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, l
         confs = np.r_[confs, np.zeros(len(extras))]
         centros = np.c_[(caixas[:, 0] + caixas[:, 2]) / 2, (caixas[:, 1] + caixas[:, 3]) / 2]
 
+    # aberturas internas que não são furos redondos (janelas de engrenagem, rasgos): o fundo aparece por dentro da peça
+    try:
+        abert_px, redondas = _aberturas(img, _cheia(contorno_px, img.shape), caixas)
+    except Exception:
+        abert_px, redondas = [], np.zeros((0, 4))
+    if len(redondas):                                    # abertura redonda que a IA não marcou = furo
+        caixas = np.vstack([caixas, redondas]) if len(caixas) else redondas
+        confs = np.r_[confs, np.zeros(len(redondas))]
+        centros = _centros(caixas)
+
     # só furos de verdade dentro da peça: em volta de um furo tem metal (anel em 1,3×raio quase todo dentro).
-    # Caixa na borda (canto escuro, parede lateral, sombra) fica metade fora e sai.
+    # Caixa na borda (canto escuro, parede lateral, sombra) ou na beira de uma abertura fica metade fora e sai.
     dentro_px = _cheia(contorno_px, img.shape)
+    for c in abert_px:
+        cv2.drawContours(dentro_px, [c.astype(np.int32).reshape(-1, 1, 2)], -1, 0, -1)
     manter = [i for i, cx in enumerate(caixas) if _metal_em_volta(dentro_px, cx) >= 0.75]
     caixas, confs, centros = caixas[manter], confs[manter], centros[manter]
 
@@ -470,10 +572,15 @@ def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, l
         from .regularizar import regularizar as _reg
         dentro = np.zeros(img.shape[:2], np.uint8)
         cv2.drawContours(dentro, [contorno_px.astype(np.int32).reshape(-1, 1, 2)], -1, 255, -1)
+        for c in abert_px:                               # as aberturas entram na simetria junto com a forma
+            cv2.drawContours(dentro, [c.astype(np.int32).reshape(-1, 1, 2)], -1, 0, -1)
         reg = _reg(dentro, centros, diams_px)
         if reg is not None:
-            contorno_desenho = _suavizar(reg["contorno"])
+            contorno_desenho = _suavizar_fiel(reg["contorno"])
             centros_desenho, diams_px = reg["centros"], reg["diams"]
+    abert_desenho = abert_px
+    if reg is not None:
+        abert_desenho = [_suavizar(c, frac=0.003) for c in reg.get("aberturas", [])]
 
     # pixels -> unidades do desenho (Y para cima)
     (_, _), (rw, rh), _ = cv2.minAreaRect(contorno_desenho.astype(np.float32))
@@ -491,12 +598,22 @@ def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, l
         if e.tipo == "polilinha" and len(ents) == 1 and math.dist(e.pontos[0], e.pontos[-1]) > 1e-6:
             e.pontos.append(e.pontos[0])
 
+    aberturas = []
+    for k, c in enumerate(abert_desenho, 1):
+        Q = np.c_[c[:, 0], -c[:, 1]] * escala
+        try:
+            ents_a, _ = _entidades(Q)
+        except Exception:
+            ents_a = [Polilinha([tuple(p) for p in Q] + [tuple(Q[0])])]
+        aberturas.append({"rotulo": f"A{k}", "contorno": ents_a, "contorno_mm": Q,
+                          "area": round(float(cv2.contourArea(Q.astype(np.float32))), 1)})
+
     furos = []
     for dpx, c, (cx, cy) in zip(diams_px, confs, centros_desenho):
         diam = float(dpx) * escala
         furos.append({"centro": (cx * escala, -cy * escala), "raio_cad": round(diam / 2, 2), "diametro_cad": round(diam, 2),
                       "redondo": True, "confianca_ia": round(float(c), 3), "origem": "IA" if c > 0 else "geometria", "interpretacao": {"texto": "Furo"}})
-    res = {"contorno": ents, "contorno_info": info, "contorno_pontos_mm": P, "furos": furos,
+    res = {"contorno": ents, "contorno_info": info, "contorno_pontos_mm": P, "furos": furos, "aberturas": aberturas,
            "escala": "mm aprox." if fonte_escala else "sem escala", "largura_informada_mm": largura_mm,
            "fonte_escala": fonte_escala, "mm_por_px": escala if fonte_escala else None}
     if fusao is not None:
@@ -510,7 +627,8 @@ def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, l
         f["interpretacao"] = {"texto": f"F{k}"}
     pts = res["contorno_pontos_mm"]
     res["dimensoes"] = {"largura": round(float(np.ptp(pts[:, 0])), 1), "altura": round(float(np.ptp(pts[:, 1])), 1)}
-    res["_px"] = {"contorno": contorno_px, "caixas": caixas, "confs": confs, "tamanho_px": float(tamanho_px)}
+    res["_px"] = {"contorno": contorno_px, "caixas": caixas, "confs": confs, "tamanho_px": float(tamanho_px),
+                  "aberturas": abert_px}
     return res
 
 
@@ -518,9 +636,12 @@ def conferencia(img, res):
     o = img.copy()
     esc = max(1.0, img.shape[1] / 2000)
     cv2.polylines(o, [res["_px"]["contorno"].astype(np.int32).reshape(-1, 1, 2)], True, (60, 230, 60), int(4 * esc), cv2.LINE_AA)
+    for c in res["_px"].get("aberturas", []):
+        cv2.polylines(o, [c.astype(np.int32).reshape(-1, 1, 2)], True, (255, 140, 0), int(3 * esc), cv2.LINE_AA)
     for (x0, y0, x1, y1), c in zip(res["_px"]["caixas"], res["_px"]["confs"]):
         cv2.rectangle(o, (int(x0), int(y0)), (int(x1), int(y1)), (0, 200, 255), int(3 * esc))
-    cv2.putText(o, f"ScanParts IA: {len(res['furos'])} furos", (int(30 * esc), int(60 * esc)), cv2.FONT_HERSHEY_SIMPLEX,
+    na = len(res.get("aberturas", []))
+    cv2.putText(o, f"ScanParts IA: {len(res['furos'])} furos" + (f", {na} aberturas" if na else ""), (int(30 * esc), int(60 * esc)), cv2.FONT_HERSHEY_SIMPLEX,
                 1.6 * esc, (255, 255, 255), int(4 * esc), cv2.LINE_AA)
     return o
 
@@ -553,6 +674,12 @@ def folha_pdf(res, caminho: Path, nome_peca="Peça", espessura=None, desenho_n="
 
     xy = np.array([T(x, y) for x, y in pts])
     ax.plot(xy[:, 0], xy[:, 1], color="black", lw=1.4)
+    for a in res.get("aberturas", []):                 # aberturas internas (janelas, rasgos)
+        pa = amostrar_entidades(a["contorno"], 0.3)
+        xa = np.array([T(x, y) for x, y in np.vstack([pa, pa[:1]])])
+        ax.plot(xa[:, 0], xa[:, 1], color="black", lw=1.2)
+        cxa, cya = T(*np.asarray(a["contorno_mm"]).mean(axis=0))
+        ax.text(cxa, cya, a["rotulo"], fontsize=6.5, color="#0d47a1", weight="bold", ha="center", va="center")
     for f in res["furos"]:
         cx, cy = T(*f["centro"]); r = f["raio_cad"] * k
         ax.add_patch(Circle((cx, cy), r, fill=False, lw=1.1))
@@ -589,7 +716,9 @@ def folha_pdf(res, caminho: Path, nome_peca="Peça", espessura=None, desenho_n="
         ax.text(tx, ty - 9 - 22 * 3.9, f"... +{len(res['furos']) - 22} furos (ver relatorio.json)", fontsize=6)
 
     # notas
-    notas = ["NOTAS:", f"1. Desenho gerado por IA a partir de foto ({len(res['furos'])} furos).",
+    na = len(res.get("aberturas", []))
+    notas = ["NOTAS:", f"1. Desenho gerado por IA a partir de foto ({len(res['furos'])} furos"
+                       + (f", {na} abertura(s) interna(s) A1..A{na}" if na else "") + ").",
              "2. Contorno: YOLO11n-seg treinado com fotos da peça (reserva: FastSAM); furos: YOLO11n (equipe).",
              (("3. Cotas aproximadas, escala pela largura informada." if res.get("fonte_escala") != "calibracao" else
               "3. Cotas aproximadas, escala pela calibração da câmera (altura fixa).") if un == "mm" else "3. SEM ESCALA: proporções da foto (maior dim. = 100 un.)."),
@@ -644,6 +773,8 @@ def exportar_stl(res, caminho: Path, espessura: float = 3.0):
     chapa = Polygon(ext).buffer(0)
     for f in res["furos"]:
         chapa = chapa.difference(Point(*f["centro"]).buffer(f["raio_cad"], resolution=24))
+    for a in res.get("aberturas", []):
+        chapa = chapa.difference(Polygon(amostrar_entidades(a["contorno"], 0.5)).buffer(0))
     if chapa.geom_type != "Polygon":
         chapa = max(chapa.geoms, key=lambda g: g.area)
     malha = trimesh.creation.extrude_polygon(chapa, espessura)

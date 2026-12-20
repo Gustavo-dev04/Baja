@@ -7,12 +7,13 @@ from pathlib import Path
 from .geometria import angulos_arco
 
 
-def exportar_dxf(caminho: Path, contorno, furos, espessura_mm: float):
+def exportar_dxf(caminho: Path, contorno, furos, espessura_mm: float, aberturas=()):
     import ezdxf
     doc = ezdxf.new("R2010", setup=True)
     doc.units = ezdxf.units.MM
     doc.layers.add("CONTORNO", color=7)
     doc.layers.add("FUROS", color=1)
+    doc.layers.add("ABERTURAS", color=5)
     doc.layers.add("TEXTO", color=8)
     msp = doc.modelspace()
     for e in contorno:
@@ -22,6 +23,9 @@ def exportar_dxf(caminho: Path, contorno, furos, espessura_mm: float):
             msp.add_circle(f["centro"], f["raio_cad"], dxfattribs={"layer": "FUROS"})
         else:
             msp.add_lwpolyline(f["contorno_mm"], close=True, dxfattribs={"layer": "FUROS"})
+    for a in aberturas:                       # aberturas internas: retas/arcos fechados (perfil interno no CAD)
+        for e in a["contorno"]:
+            _dxf_entidade(msp, e, "ABERTURAS")
     msp.add_text(f"ScanParts - espessura {espessura_mm:.2f} mm", height=2.5,
                  dxfattribs={"layer": "TEXTO"}).set_placement(_canto_texto(contorno))
     doc.saveas(caminho)

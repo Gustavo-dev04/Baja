@@ -209,5 +209,15 @@ def alinhar(res: dict, angulo=None) -> dict:
             g["contorno_mm"] = (np.array(f["contorno_mm"]) @ R.T + t).round(3).tolist()
         furos.append(g)
     novo["furos"] = sorted(furos, key=lambda f: (round(-f["centro"][1], 1), f["centro"][0]))
+    abert = []
+    for a in res.get("aberturas", []):
+        b = dict(a)
+        b["contorno"] = transformar_entidades(a["contorno"], ang, t)
+        b["contorno_mm"] = np.asarray(a["contorno_mm"]) @ R.T + t
+        abert.append(b)
+    abert.sort(key=lambda a: (round(-a["contorno_mm"][:, 1].mean(), 0), a["contorno_mm"][:, 0].mean()))
+    for k, a in enumerate(abert, 1):
+        a["rotulo"] = f"A{k}"
+    novo["aberturas"] = abert
     novo["alinhamento"] = {"giro_graus": round(math.degrees(ang), 3), "translacao_mm": t.round(3).tolist()}
     return novo

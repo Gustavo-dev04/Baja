@@ -209,12 +209,19 @@ def regularizar(cheia, centros, diams):
     diams, grupos = agrupar_diametros(diams)
 
     u = A.astype(np.uint8) * 255
-    cs, _ = cv2.findContours(u, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    cs, hier = cv2.findContours(u, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
     if not cs:
         return None
-    contorno = max(cs, key=cv2.contourArea).reshape(-1, 2).astype(float)
+    externos = [i for i in range(len(cs)) if hier[0][i][3] < 0]
+    i_ext = max(externos, key=lambda i: cv2.contourArea(cs[i]))
+    contorno = cs[i_ext].reshape(-1, 2).astype(float)
+    a_ext = cv2.contourArea(cs[i_ext])
+    # aberturas internas (buracos na máscara que vieram carimbados de fora): filhos do contorno externo
+    aberturas = [cs[i].reshape(-1, 2).astype(float) for i in range(len(cs))
+                 if hier[0][i][3] == i_ext and cv2.contourArea(cs[i]) >= 0.001 * a_ext]
     return {"contorno": contorno, "centros": P + (S - 1) / 2, "diams": diams, "giro": float(melhor),
-            "simetria": descricao, "notas": notas, "grupos": grupos, "cheia": u, "perspectiva": perspectiva}
+            "simetria": descricao, "notas": notas, "grupos": grupos, "cheia": u, "perspectiva": perspectiva,
+            "aberturas": aberturas}
 
 
 def _sdf(B):
@@ -232,12 +239,25 @@ def _media_forma(A, G, S, geradores, notas):
     if "giro90" not in geradores and len(G) == 4 and ious and notas["giro90"][0] >= 0.97 * min(ious):
         Gf = _grupo(list(geradores) + ["giro90"])
     c = (S - 1) / 2
-    copias = []
+    copias, ious = [], []
     for g in Gf:
         M = np.c_[g.astype(float), c * (1 - g.sum(axis=1))]
         B = cv2.warpAffine(A.astype(np.uint8), M, (S, S), flags=cv2.INTER_NEAREST) > 0
-        copias.append(_sdf(B))
-    return np.median(np.stack(copias), axis=0) > 0
+        copias.append(_sdf(B)); ious.append(_iou(A, B))
+    media = np.median(np.stack(copias), axis=0) > 0
+    # detalhe fino de verdade (dentes de engrenagem): num espelho, dente cai em vão e a mediana apaga os dentes.
+    # Se o perímetro cair muito, usa só as cópias que batem quase exato (ex.: giro de 90° com 60 dentes).
+    if _perimetro(media) < 0.9 * _perimetro(A):
+        boas = [k for k, i in enumerate(ious) if i >= 0.985]
+        if len(boas) < 2:
+            return A
+        media = np.median(np.stack([copias[k] for k in boas]), axis=0) > 0
+    return media
+
+
+def _perimetro(B):
+    cs, _ = cv2.findContours(B.astype(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+    return sum(cv2.arcLength(c, True) for c in cs)
 
 
 def _retificar(A, P, S, tol, casamento, folga=2.5, frac_min=0.8):

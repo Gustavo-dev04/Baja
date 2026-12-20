@@ -100,6 +100,7 @@ def montar_fatec_chapa(res: dict, espessura: float | None = None, nome: str = "P
     avisos = []
     externo = _contorno_externo(res["contorno"])
     furos = [_circulo(f["centro"][0], f["centro"][1], f["diametro_cad"] / 2) for f in res["furos"]]
+    furos += [_contorno_externo(a["contorno"]) for a in res.get("aberturas", [])]   # janelas/rasgos internos
 
     if res.get("escala") == "sem escala":
         avisos.append("SEM ESCALA: medidas em unidades da foto (maior dimensão = 100), NÃO em mm. "

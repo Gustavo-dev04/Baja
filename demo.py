@@ -132,6 +132,7 @@ class FormaAoVivo(threading.Thread):
         self.intervalo, self.peso_novo = intervalo, peso_novo
         self.entrada = None            # (img, caixas)
         self.contorno = None           # Nx2 px
+        self.aberturas = []            # contornos internos (janelas/rasgos), px
         self.cortada = False
         self.rodando = True
         self.t_ult = 0.0
@@ -141,11 +142,13 @@ class FormaAoVivo(threading.Thread):
         if time.time() - self.t_ult >= self.intervalo:
             self.entrada = (img, caixas)
 
-    def _acumular(self, img, contorno, centros):
+    def _acumular(self, img, contorno, centros, aberturas=()):
         e = self.ESC
         h, w = int(img.shape[0] * e), int(img.shape[1] * e)
         m = np.zeros((h, w), np.float32)
         cv2.drawContours(m, [(contorno * e).astype(np.int32).reshape(-1, 1, 2)], -1, 1.0, -1)
+        for c in aberturas:
+            cv2.drawContours(m, [(c * e).astype(np.int32).reshape(-1, 1, 2)], -1, 0.0, -1)
         cs = np.asarray(centros, float).reshape(-1, 2) * e
         m = simetrizar(m, cs)
         mo = cv2.moments((m > 0.5).astype(np.uint8), binaryImage=True)
@@ -162,12 +165,16 @@ class FormaAoVivo(threading.Thread):
             a = max(self.peso_novo, 1.0 / self.n)
             self.media = (1 - a) * self.media + a * m
         self.c_ult = c
-        cs_, _ = cv2.findContours((self.media >= 0.5).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        cs_, hier = cv2.findContours((self.media >= 0.5).astype(np.uint8), cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
         if not cs_:
             return None
         from scanparts import desenho
-        k = max(cs_, key=cv2.contourArea).reshape(-1, 2).astype(float)
-        return desenho._suavizar(k, frac=0.006) / e
+        ext = [i for i in range(len(cs_)) if hier[0][i][3] < 0]
+        ie = max(ext, key=lambda i: cv2.contourArea(cs_[i]))
+        amin = 0.002 * cv2.contourArea(cs_[ie])
+        self.aberturas = [desenho._suavizar(cs_[i].reshape(-1, 2).astype(float), frac=0.006) / e
+                          for i in range(len(cs_)) if hier[0][i][3] == ie and cv2.contourArea(cs_[i]) >= amin]
+        return desenho._suavizar(cs_[ie].reshape(-1, 2).astype(float), frac=0.006) / e
 
     def run(self):
         from scanparts import desenho
@@ -187,7 +194,12 @@ class FormaAoVivo(threading.Thread):
                 if self.cortada:
                     self.contorno, self.media = None, None
                 else:
-                    self.contorno = self._acumular(img, np.asarray(contorno, float).reshape(-1, 2), centros)
+                    contorno = np.asarray(contorno, float).reshape(-1, 2)
+                    try:
+                        abert, _ = desenho._aberturas(img, desenho._cheia(contorno, img.shape), cx)
+                    except Exception:
+                        abert = []
+                    self.contorno = self._acumular(img, contorno, centros, abert)
                 self.falhas = 0
             except Exception:
                 self.falhas += 1                 # uma falha não apaga o contorno; várias seguidas, sim
@@ -213,12 +225,14 @@ def furos_homogeneos(trilhas, salto=1.15):
     return cen, saida
 
 
-def desenhar_overlay(img, trilhas, contorno, fps, fonte_desc, msg=None, cortada=False):
+def desenhar_overlay(img, trilhas, contorno, fps, fonte_desc, msg=None, cortada=False, aberturas=()):
     o = img
     h, w = o.shape[:2]
     e = max(0.6, w / 1280)
     if contorno is not None:
         cv2.polylines(o, [contorno.astype(np.int32).reshape(-1, 1, 2)], True, VERDE, max(2, int(3 * e)), cv2.LINE_AA)
+        for c in aberturas:
+            cv2.polylines(o, [c.astype(np.int32).reshape(-1, 1, 2)], True, VERDE, max(2, int(2 * e)), cv2.LINE_AA)
     for (x, y), d in zip(*furos_homogeneos(trilhas)):
         cv2.circle(o, (int(round(x)), int(round(y))), int(round(d / 2)), AMARELO, max(2, int(2 * e)), cv2.LINE_AA)
     faixa = o.copy()
@@ -281,8 +295,11 @@ def gerar_peca(img, args, quadros=None):
         print(res["conferencia_escala"])
         (pasta / "medicao.txt").write_text(res["conferencia_escala"] + "\n", encoding="utf-8")
     cv2.imwrite(str(pasta / "conferencia.jpg"), desenho.conferencia(img, res))
-    exportar_dxf(pasta / "peca.dxf", res["contorno"], res["furos"], args.espessura)
-    exportar_fusion(pasta / "peca_fusion.py", res["contorno"], res["furos"], args.espessura)
+    abert = res.get("aberturas", [])
+    exportar_dxf(pasta / "peca.dxf", res["contorno"], res["furos"], args.espessura, abert)
+    # Fusion: as aberturas entram no mesmo esboço; o perfil maior (chapa) já sai descontando elas
+    exportar_fusion(pasta / "peca_fusion.py", list(res["contorno"]) + [e for a in abert for e in a["contorno"]],
+                    res["furos"], args.espessura)
     desenho.folha_pdf(res, pasta / "desenho_tecnico.pdf", args.nome, args.espessura)
     try:   # JSON fatec-chapa v1.0 -> C.A.FATEC.R.B (python -m plasma peca_fatec.json -> G-code da plasma)
         from scanparts.fatec_chapa import exportar_fatec_chapa
@@ -479,7 +496,8 @@ def main():
             inst = 1.0 / max(agora - t_ant, 1e-6)
             fps = 0.9 * fps + 0.1 * inst if fps else inst
             t_ant = agora
-            tela = desenhar_overlay(img.copy(), trilhas, forma.contorno, fps, desc, msg if agora < msg_ate else None, forma.cortada)
+            tela = desenhar_overlay(img.copy(), trilhas, forma.contorno, fps, desc, msg if agora < msg_ate else None, forma.cortada,
+                                    forma.aberturas if forma.contorno is not None else ())
             cv2.imshow(JANELA, tela)
             k = cv2.waitKey(1) & 0xFF
             if k in (ord("q"), 27):
@@ -498,7 +516,7 @@ def main():
                     if not args.sem_abrir:
                         abrir_fusion()
                         abrir_arquivo(pasta / "desenho_tecnico.pdf")
-                    msg = res.get("conferencia_escala") or f"Peca gerada: capturas/{pasta.name}  ({len(res['furos'])} furos) - PDF, DXF, STL e Fusion"
+                    msg = res.get("conferencia_escala") or f"Peca gerada: capturas/{pasta.name}  ({len(res['furos'])} furos, {len(res.get('aberturas', []))} aberturas) - PDF, DXF, STL e Fusion"
                     print(msg)
                 except Exception as e:
                     traceback.print_exc()
