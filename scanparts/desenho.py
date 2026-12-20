@@ -297,14 +297,44 @@ def _mascara_ia(img, centros, conf=0.82):
     return melhor[2]
 
 
-def _mascara_peca(img, modelo_sam, centros, caixas=()):
+def _refinar_borda(img, cheia, modelo_sam, iou_min=0.85):
+    """A máscara do modelo de forma sai de uma grade grossa (perde dente de engrenagem, canto vivo). O FastSAM, com a
+    CAIXA dessa máscara como pista, recorta a borda fina. Só troca se as duas concordarem (IoU alto)."""
+    try:
+        from . import infer
+        H, W = cheia.shape[:2]
+        x, y, w, h = cv2.boundingRect(cheia)
+        m = int(0.08 * max(w, h))
+        caixa = [max(0, x - m), max(0, y - m), min(W - 1, x + w + m), min(H - 1, y + h + m)]
+        r = infer.fastsam(modelo_sam, 1024)(img, bboxes=[caixa], conf=0.25, iou=0.8, retina_masks=True,
+                                            **infer.kwargs_predict(1024))[0]
+        if r.masks is None or not len(r.masks):
+            return cheia
+        mk = (r.masks.data[0].cpu().numpy() > 0.5).astype(np.uint8) * 255
+        if mk.shape != (H, W):
+            mk = cv2.resize(mk, (W, H), interpolation=cv2.INTER_NEAREST)
+        cs, _ = cv2.findContours(mk, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if not cs:
+            return cheia
+        fina = np.zeros_like(cheia)
+        cv2.drawContours(fina, [max(cs, key=cv2.contourArea)], -1, 255, -1)
+        a, b = fina > 0, cheia > 0
+        return fina if (a & b).sum() / max((a | b).sum(), 1) >= iou_min else cheia
+    except Exception:
+        return cheia
+
+
+def _mascara_peca(img, modelo_sam, centros, caixas=(), refinar=False):
     """Máscara da peça. 1º o modelo de forma treinado com fotos da peça; depois a segmentação clássica (fundo liso);
-    por último o FastSAM, escolhendo a máscara que (já preenchida) contém mais furos."""
+    por último o FastSAM, escolhendo a máscara que (já preenchida) contém mais furos.
+    refinar=True (desenho): a borda do modelo de forma é refeita fina pelo FastSAM (dentes, cantos)."""
     try:
         cheia = _mascara_ia(img, centros)
     except Exception:
         cheia = None
     if cheia is not None:
+        if refinar:
+            cheia = _refinar_borda(img, cheia, modelo_sam)
         # o modelo já aprendeu a deixar a sombra de fora. Encostando na borda, a peça está cortada de verdade:
         # devolve assim mesmo (quem chama avisa "afaste a câmera"); os outros métodos só piorariam.
         return _acabar_mascara(img, cheia, caixas, sombra=False)
@@ -472,7 +502,7 @@ def _fundir_quadros(quadros, modelo_furos, modelo_sam, conf, n_sam=3):
     for i, dl in usar:
         cx_i = caixas + np.r_[dl, dl]
         try:
-            _, cheia_i = _mascara_peca(quadros[i], modelo_sam, _centros(cx_i), cx_i)
+            _, cheia_i = _mascara_peca(quadros[i], modelo_sam, _centros(cx_i), cx_i, refinar=True)
         except RuntimeError:
             continue
         M = np.float32([[1, 0, -dl[0]], [0, 1, -dl[1]]])
@@ -536,7 +566,7 @@ def analisar(img, modelo_furos=MODELO_FUROS, modelo_sam=MODELO_SAM, conf=0.35, l
         caixas, confs = _furos_yolo(img, modelo_furos, conf)
         caixas, confs = filtrar_furos(img, caixas, confs)
         centros = _centros(caixas)
-        contorno_px, cheia = _mascara_peca(img, modelo_sam, centros, caixas)
+        contorno_px, cheia = _mascara_peca(img, modelo_sam, centros, caixas, refinar=True)
     if toca_borda(contorno_px, img.shape):
         raise RuntimeError("A peça está cortada na imagem (encosta na borda). Afaste a câmera para a peça "
                            "inteira aparecer, com uma sobra de fundo em volta.")
