@@ -249,6 +249,12 @@ def gerar_peca(img, args, quadros=None):
     exportar_dxf(pasta / "peca.dxf", res["contorno"], res["furos"], args.espessura)
     exportar_fusion(pasta / "peca_fusion.py", res["contorno"], res["furos"], args.espessura)
     desenho.folha_pdf(res, pasta / "desenho_tecnico.pdf", args.nome, args.espessura)
+    try:   # JSON fatec-chapa v1.0 -> C.A.FATEC.R.B (python -m plasma peca_fatec.json -> G-code da plasma)
+        from scanparts.fatec_chapa import exportar_fatec_chapa
+        exportar_fatec_chapa(pasta / "peca_fatec.json", res, espessura=args.espessura, nome=args.nome,
+                             job="SCAN-" + pasta.name)
+    except Exception as e:
+        print(f"AVISO: JSON fatec-chapa não gerado: {e}")
     try:
         desenho.exportar_stl(res, pasta / "peca_3d.stl", args.espessura)
     except Exception as e:
